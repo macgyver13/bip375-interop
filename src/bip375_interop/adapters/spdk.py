@@ -36,6 +36,19 @@ def spdk_cli_binary(crate_dir: Path = _CRATE_DIR) -> Path:
     target_dir = os.environ.get("CARGO_TARGET_DIR")
     return (Path(target_dir) if target_dir else crate_dir / "target") / "release/spdk-cli"
 
+_COORDINATOR_CRATE_DIR = Path(__file__).resolve().parents[3] / "spdk-coordinator"
+
+
+def spdk_coordinator_binary(crate_dir: Path = _COORDINATOR_CRATE_DIR) -> Path:
+    """Where ``cargo build --release`` in ``crate_dir`` puts spdk-coordinator."""
+
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    return (Path(target_dir) if target_dir else crate_dir / "target") / "release/spdk-coordinator"
+
+
+class SpdkCoordinatorError(InteropError):
+    """spdk-coordinator failed during creation, resolution, or finalization."""
+
 
 class SpdkValidationError(InteropError):
     """spdk-cli rejected at least one PSBT snapshot."""
@@ -92,3 +105,116 @@ class SpdkAdapter:
             detail = "; ".join(f"{Path(item['file']).name}: {item['error']}" for item in failures)
             raise SpdkValidationError(f"spdk rejected {len(failures)} PSBT(s): {detail}")
         return results
+
+
+class SpdkCoordinatorAdapter:
+    backend = "spdk-coordinator"
+    role = "coordinator"
+    def __init__(
+        self,
+        checkout_dir: str | Path,
+        *,
+        crate_dir: str | Path | None = None,
+        runner: Runner = subprocess.run,
+    ) -> None:
+        self.checkout_dir = Path(checkout_dir).resolve()
+        require_checkout(self.checkout_dir, ("psbt/Cargo.toml",))
+        self.crate_dir = Path(crate_dir).resolve() if crate_dir is not None else _COORDINATOR_CRATE_DIR
+        self.binary = spdk_coordinator_binary(self.crate_dir)
+        self._runner = runner
+
+    def plan_build(self) -> tuple[CommandPlan, ...]:
+        return (
+            CommandPlan("spdk-coordinator-build", ("cargo", "build", "--release"), self.crate_dir),
+        )
+
+    def plan_create(self, manifest_path: Path, out_path: Path) -> CommandPlan:
+        return CommandPlan(
+            "spdk-coordinator-create",
+            (str(self.binary), "create", str(manifest_path.resolve()), str(out_path.resolve())),
+            self.crate_dir,
+        )
+
+    def plan_resolve(
+        self,
+        config_path: Path,
+        in_path: Path,
+        out_path: Path,
+    ) -> CommandPlan:
+        return CommandPlan(
+            "spdk-coordinator-resolve",
+            (
+                str(self.binary),
+                "resolve",
+                str(config_path.resolve()),
+                str(in_path.resolve()),
+                str(out_path.resolve()),
+            ),
+            self.crate_dir,
+        )
+
+    def plan_finalize(
+        self,
+        config_path: Path,
+        in_path: Path,
+        out_path: Path,
+    ) -> CommandPlan:
+        return CommandPlan(
+            "spdk-coordinator-finalize",
+            (
+                str(self.binary),
+                "finalize",
+                str(config_path.resolve()),
+                str(in_path.resolve()),
+                str(out_path.resolve()),
+            ),
+            self.crate_dir,
+        )
+
+    def create(self, manifest_path: Path, out_path: Path) -> None:
+        if not self.binary.is_file():
+            raise SpdkCoordinatorError(
+                f"spdk-coordinator: {self.binary} is not built (run cargo build --release "
+                f"in {self.crate_dir})"
+            )
+        result = execute_plan(self.plan_create(manifest_path, out_path), self._runner, check=False)
+        if result.returncode != 0:
+            raise SpdkCoordinatorError(f"spdk-coordinator create failed: {result.stderr.strip()}")
+
+    def resolve(
+        self,
+        config_path: Path,
+        in_path: Path,
+        out_path: Path,
+    ) -> None:
+        if not self.binary.is_file():
+            raise SpdkCoordinatorError(
+                f"spdk-coordinator: {self.binary} is not built (run cargo build --release "
+                f"in {self.crate_dir})"
+            )
+        result = execute_plan(
+            self.plan_resolve(config_path, in_path, out_path),
+            self._runner,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise SpdkCoordinatorError(f"spdk-coordinator resolve failed: {result.stderr.strip()}")
+
+    def finalize(
+        self,
+        config_path: Path,
+        in_path: Path,
+        out_path: Path,
+    ) -> None:
+        if not self.binary.is_file():
+            raise SpdkCoordinatorError(
+                f"spdk-coordinator: {self.binary} is not built (run cargo build --release "
+                f"in {self.crate_dir})"
+            )
+        result = execute_plan(
+            self.plan_finalize(config_path, in_path, out_path),
+            self._runner,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise SpdkCoordinatorError(f"spdk-coordinator finalize failed: {result.stderr.strip()}")

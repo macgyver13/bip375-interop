@@ -13,7 +13,7 @@ from bip375_interop.adapters.caravan import CaravanAdapter
 from bip375_interop.adapters.coldcard import ColdcardAdapter
 from bip375_interop.adapters.jade import JadeAdapter
 from bip375_interop.adapters.seedsigner import SeedSignerAdapter
-from bip375_interop.adapters.spdk import SpdkAdapter
+from bip375_interop.adapters.spdk import SpdkAdapter, SpdkCoordinatorAdapter
 
 __all__ = [
     "AdapterCapabilities",
@@ -28,4 +28,5 @@ __all__ = [
     "SignerAdapter",
     "SignerIdentity",
     "SpdkAdapter",
+    "SpdkCoordinatorAdapter",
 ]
