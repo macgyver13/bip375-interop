@@ -10,7 +10,7 @@ from typing import Iterable
 
 from .adapters import (
     BtclibAdapter, CaravanAdapter, ColdcardAdapter, JadeAdapter, SeedSignerAdapter, SpdkAdapter,
-    SpdkCoordinatorAdapter,
+    SpdkCoordinatorAdapter, SparrowCoordinatorAdapter,
 )
 from .adapters.base import CommandPlan, Runner, execute_plan
 from .errors import InteropError
@@ -43,6 +43,7 @@ _PLANS = {
     "btclib": lambda path: BtclibAdapter(path).plan_build(),
     "silent-pay": _silent_pay,
     "embit": _embit,
+    "sparrow": lambda path: SparrowCoordinatorAdapter(path).plan_build(),
 }
 
 

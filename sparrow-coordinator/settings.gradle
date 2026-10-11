@@ -1,0 +1,10 @@
+rootProject.name = 'sparrow-coordinator'
+
+def sparrowCheckout = System.getenv('SPARROW_CHECKOUT') ?: System.getProperty('sparrow.checkout') ?: "${rootDir}/../sparrow"
+if (file(sparrowCheckout).exists()) {
+    includeBuild(sparrowCheckout) {
+        dependencySubstitution {
+            substitute module('com.sparrowwallet:drongo') using project(':drongo')
+        }
+    }
+}

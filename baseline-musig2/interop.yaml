@@ -30,3 +30,6 @@ checkouts:
   btclib:
     path: ~/work/interop/baseline-musig2/btclib-wallet
     revision: null
+  sparrow:
+    path: ~/work/interop/baseline-musig2/sparrow
+    revision: null

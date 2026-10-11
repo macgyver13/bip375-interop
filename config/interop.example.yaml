@@ -25,3 +25,6 @@ checkouts:
   btclib:
     path: ~/src/btclib-wallet
     revision: null
+  sparrow:
+    path: ~/src/sparrow
+    revision: null

@@ -14,6 +14,7 @@ from bip375_interop.adapters.coldcard import ColdcardAdapter
 from bip375_interop.adapters.jade import JadeAdapter
 from bip375_interop.adapters.seedsigner import SeedSignerAdapter
 from bip375_interop.adapters.spdk import SpdkAdapter, SpdkCoordinatorAdapter
+from bip375_interop.adapters.sparrow import SparrowCoordinatorAdapter, SparrowCoordinatorError
 
 __all__ = [
     "AdapterCapabilities",
@@ -30,4 +31,6 @@ __all__ = [
     "SignerIdentity",
     "SpdkAdapter",
     "SpdkCoordinatorAdapter",
+    "SparrowCoordinatorAdapter",
+    "SparrowCoordinatorError",
 ]

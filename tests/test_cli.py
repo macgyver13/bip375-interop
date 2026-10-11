@@ -105,3 +105,45 @@ def test_start_workers_stops_started_workers_when_a_later_one_fails(tmp_path: Pa
     with pytest.raises(cli.InteropError, match="coldcard failed"):
         cli._start_workers(config, scenario, SimpleNamespace(path=tmp_path))
     assert stopped == ["jade"]
+
+
+def test_run_psbt_scenario_invokes_bind_intent_and_caps_claim(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from bip375_interop import cli
+    from bip375_interop.models import Scenario
+    from bip375_interop.verification import VerificationError
+
+    scenario = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "inputs": [{"owner": "a", "type": "p2wpkh", "amount_sat": 10000}],
+        "outputs": [{"type": "silent-payment", "recipient_id": "recipient-a", "amount_sat": 9000}],
+    })
+
+    # 1. Verify that _manifest_claim with external-fixture produces the capped scope and reason
+    claim = cli._manifest_claim(scenario, (), ({"name": "spdk", "status": "passed"},), coordinator_origin="external-fixture")
+    assert claim["verification_scope"] == "interop-only"
+    assert claim["reason"] == "external-coordinator-fixture"
+    assert claim["independent_check"] == "ran"
+
+    # 2. Verify that _run_psbt_scenario runs bind_intent and fails before run_rounds if intent is violated
+    monkeypatch.setattr(cli, "_start_workers", lambda *a, **k: ({}, []))
+    monkeypatch.setattr(cli, "require_input_utxos", lambda *a: "witness")
+    rounds_called = []
+    monkeypatch.setattr(cli, "run_rounds", lambda *a, **k: rounds_called.append(True))
+
+    from bip375_interop.fixtures import build_bip375_fixture
+    from bip375_interop.psbt_maps import parse_psbt, PsbtMap, PsbtV2
+
+    valid_raw = build_bip375_fixture(scenario)
+    parsed = parse_psbt(valid_raw)
+    globals_no_modifiable = PsbtMap(tuple(e for e in parsed.globals.entries if e.key_type != 0x06))
+    bad_bytes = PsbtV2(globals_no_modifiable, parsed.inputs, parsed.outputs).serialize()
+
+    bad_psbt = tmp_path / "bad.psbt"
+    bad_psbt.write_bytes(bad_bytes)
+
+    config = SimpleNamespace(artifact_root=tmp_path / "artifacts")
+    with pytest.raises(VerificationError, match="tx_modifiable"):
+        cli._run_psbt_scenario(config, scenario, bad_psbt)
+    assert not rounds_called, "run_rounds must not be called when bind_intent fails"

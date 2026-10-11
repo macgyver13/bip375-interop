@@ -41,6 +41,7 @@ from .smoke import run_coldcard_smoke, run_jade_smoke
 from .fixtures import build_bip375_fixture
 from .treasury import build_treasury_descriptor, build_wallet_toml
 from .verification import (
+    bind_intent,
     check_case_reason,
     check_case_status,
     run_claim,
@@ -250,10 +251,14 @@ def _verification_fields(scenario, repairs=()) -> dict:
 
 
 
-def _manifest_claim(scenario, repairs=(), validators=(), interop_lab=None) -> dict:
+def _manifest_claim(
+    scenario, repairs=(), validators=(), interop_lab=None, coordinator_origin: str = "generated"
+) -> dict:
     from .verification import manifest_claim_fields
 
-    return manifest_claim_fields(scenario, repairs, validators, interop_lab)
+    return manifest_claim_fields(
+        scenario, repairs, validators, interop_lab, coordinator_origin=coordinator_origin
+    )
 
 
 def _stage_records(validators, interop_lab, *, parser_ran: bool = True) -> list[dict]:
@@ -453,6 +458,7 @@ def _run_generated_scenario(
         workers, states = _start_workers(config, scenario, run_artifacts)
         initial_psbt = build_bip375_fixture(scenario)
         utxo_source = require_input_utxos(initial_psbt)
+        bind_intent(scenario, initial_psbt)
         rounds = scenario_rounds(scenario)
         if signer_order is not None:
             rounds = _reorder_rounds(rounds, signer_order)
@@ -518,6 +524,7 @@ def _run_psbt_scenario(
         workers, states = _start_workers(config, scenario, run_artifacts, descriptor=descriptor)
         psbt_bytes = psbt_path.read_bytes()
         utxo_source = require_input_utxos(psbt_bytes)
+        bind_intent(scenario, psbt_bytes)
         musig2_hook = (
             (lambda phase, snapshot: verify_musig2_sp_completion(scenario, phase, snapshot))
             if scenario.suite == "musig2-sp" else None
@@ -548,7 +555,7 @@ def _run_psbt_scenario(
             "validators": validators,
             "interop_lab": interop_lab,
             "stages": _stage_records(validators, interop_lab),
-            **_manifest_claim(scenario, repairs, validators, interop_lab),
+            **_manifest_claim(scenario, repairs, validators, interop_lab, coordinator_origin="external-fixture"),
         }, utxo_source))
         return run_artifacts.path / "final.psbt", manifest, len(final_psbt)
     except Exception as exc:
@@ -560,7 +567,7 @@ def _run_psbt_scenario(
             "checkouts": [asdict(state) for state in states],
             "interop_lab": interop_lab,
             "stages": _stage_records(validators, interop_lab, parser_ran=False),
-            **_manifest_claim(scenario, repairs, validators, interop_lab),
+            **_manifest_claim(scenario, repairs, validators, interop_lab, coordinator_origin="external-fixture"),
         }, utxo_source))
         raise
     finally:

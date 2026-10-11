@@ -56,7 +56,7 @@ class Scenario:
     verification: str = "full"
     expect_warning: bool = False
     validators: tuple[str, ...] = ()
-
+    provenance: Mapping[str, Any] = field(default_factory=dict)
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "Scenario":
         missing = {"name", "suite", "network", "signers"} - value.keys()
@@ -88,4 +88,5 @@ class Scenario:
             merge_policy=merge_policy, verification=verification,
             expect_warning=bool(value.get("expect_warning", False)),
             validators=validators,
+            provenance=dict(value.get("provenance", value.get("suite_config", {}).get("provenance", {}))),
         )

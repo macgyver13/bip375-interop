@@ -10,9 +10,11 @@ from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
 from bip375_interop.test_seeds import mnemonic_for
 from bip375_interop.verification import (
     VerificationError,
+    bind_intent,
     check_case_reason,
     check_case_status,
     expected_sp_output_script,
+    manifest_claim_fields,
     musig2_run_claim,
     require_input_utxos,
     verify_bip375_completion,
@@ -829,3 +831,275 @@ def test_intent_less_external_run_checks_only_the_psbt():
     verify_bip375_completion(scenario, _fully_signed_single_owner(declared))
     with pytest.raises(VerificationError, match="unresolved output script"):
         verify_bip375_completion(scenario, build_bip375_fixture(declared))
+
+
+def test_bind_intent_accepts_valid_initial_fixture():
+    scenario = _single_owner_scenario()
+    raw = build_bip375_fixture(scenario)
+    bind_intent(scenario, raw)
+    bind_intent(scenario, parse_psbt(raw))
+
+
+def test_bind_intent_skips_when_no_scenario_intent():
+    scenario = Scenario.from_dict({
+        "name": "no-intent", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+    })
+    raw = build_bip375_fixture(_single_owner_scenario())
+    bind_intent(scenario, raw)
+
+
+def test_bind_intent_rejects_input_count_mismatch():
+    scenario = _single_owner_scenario()
+    raw = build_bip375_fixture(scenario)
+    parsed = parse_psbt(raw)
+    tampered = PsbtV2(parsed.globals, parsed.inputs[:1], parsed.outputs)
+    with pytest.raises(VerificationError, match="initial PSBT input count 1 does not match scenario 3"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_output_count_mismatch():
+    scenario = _single_owner_scenario()
+    raw = build_bip375_fixture(scenario)
+    parsed = parse_psbt(raw)
+    tampered = PsbtV2(parsed.globals, parsed.inputs, ())
+    with pytest.raises(VerificationError, match="initial PSBT output count 0 does not match scenario 1"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_input_type_mismatch():
+    scenario = _single_owner_scenario()
+    raw = build_bip375_fixture(scenario)
+    tampered_scenario = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "inputs": [
+            {"owner": "a", "type": "p2tr", "amount_sat": 10_000},
+            {"owner": "a", "type": "p2tr", "amount_sat": 20_000},
+            {"owner": "a", "type": "sp-spend", "amount_sat": 30_000},
+        ],
+        "outputs": [{"type": "silent-payment", "recipient_id": "recipient-a", "amount_sat": 55_000}],
+    })
+    with pytest.raises(VerificationError, match="input 0 script type is p2wpkh, scenario expects p2tr"):
+        bind_intent(tampered_scenario, raw)
+
+
+def test_bind_intent_rejects_input_amount_mismatch():
+    scenario = _single_owner_scenario()
+    raw = build_bip375_fixture(scenario)
+    tampered_scenario = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "inputs": [
+            {"owner": "a", "type": "p2wpkh", "amount_sat": 9_999},
+            {"owner": "a", "type": "p2tr", "amount_sat": 20_000},
+            {"owner": "a", "type": "sp-spend", "amount_sat": 30_000},
+        ],
+        "outputs": [{"type": "silent-payment", "recipient_id": "recipient-a", "amount_sat": 55_000}],
+    })
+    with pytest.raises(VerificationError, match="input 0 amount 10000 does not match scenario amount_sat 9999"):
+        bind_intent(tampered_scenario, raw)
+
+
+def test_bind_intent_validates_txid_and_vout_when_declared():
+    scenario = _single_owner_scenario()
+    raw = build_bip375_fixture(scenario)
+    parsed = parse_psbt(raw)
+    txid_hex = parsed.inputs[0].get(b"\x0e").hex()
+    vout = int.from_bytes(parsed.inputs[0].get(b"\x0f"), "little")
+
+    matching_scenario = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "inputs": [
+            {"owner": "a", "type": "p2wpkh", "amount_sat": 10_000, "txid": txid_hex, "vout": vout},
+            {"owner": "a", "type": "p2tr", "amount_sat": 20_000},
+            {"owner": "a", "type": "sp-spend", "amount_sat": 30_000},
+        ],
+        "outputs": [{"type": "silent-payment", "recipient_id": "recipient-a", "amount_sat": 55_000}],
+    })
+    bind_intent(matching_scenario, raw)
+
+    mismatched_txid = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "inputs": [
+            {"owner": "a", "type": "p2wpkh", "amount_sat": 10_000, "txid": "99" * 32, "vout": vout},
+            {"owner": "a", "type": "p2tr", "amount_sat": 20_000},
+            {"owner": "a", "type": "sp-spend", "amount_sat": 30_000},
+        ],
+        "outputs": [{"type": "silent-payment", "recipient_id": "recipient-a", "amount_sat": 55_000}],
+    })
+    with pytest.raises(VerificationError, match="input 0 previous txid does not match scenario"):
+        bind_intent(mismatched_txid, raw)
+
+    mismatched_vout = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "inputs": [
+            {"owner": "a", "type": "p2wpkh", "amount_sat": 10_000, "txid": txid_hex, "vout": 99},
+            {"owner": "a", "type": "p2tr", "amount_sat": 20_000},
+            {"owner": "a", "type": "sp-spend", "amount_sat": 30_000},
+        ],
+        "outputs": [{"type": "silent-payment", "recipient_id": "recipient-a", "amount_sat": 55_000}],
+    })
+    with pytest.raises(VerificationError, match="input 0 vout 0 does not match scenario 99"):
+        bind_intent(mismatched_vout, raw)
+
+
+def test_bind_intent_rejects_premature_partial_signature():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    inputs = list(parsed.inputs)
+    inputs[0] = PsbtMap(inputs[0].entries + (PsbtEntry(b"\x02\x02pubkey", b"sig"),))
+    tampered = PsbtV2(parsed.globals, tuple(inputs), parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="contains premature partial signature"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_premature_tap_key_signature():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    inputs = list(parsed.inputs)
+    inputs[0] = PsbtMap(inputs[0].entries + (PsbtEntry(b"\x13", b"sig" * 21),))
+    tampered = PsbtV2(parsed.globals, tuple(inputs), parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="contains premature tap key signature"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_premature_input_ecdh_share():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    inputs = list(parsed.inputs)
+    inputs[0] = PsbtMap(inputs[0].entries + (PsbtEntry(b"\x1d\x02scan", b"share"),))
+    tampered = PsbtV2(parsed.globals, tuple(inputs), parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="contains premature ECDH share"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_premature_input_dleq_proof():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    inputs = list(parsed.inputs)
+    inputs[0] = PsbtMap(inputs[0].entries + (PsbtEntry(b"\x1e\x02scan", b"dleq"),))
+    tampered = PsbtV2(parsed.globals, tuple(inputs), parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="contains premature DLEQ proof"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_premature_global_ecdh_share():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    globals_map = PsbtMap(parsed.globals.entries + (PsbtEntry(b"\x07\x02scan", b"share"),))
+    tampered = PsbtV2(globals_map, parsed.inputs, parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="contains premature global ECDH share"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_premature_global_dleq_proof():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    globals_map = PsbtMap(parsed.globals.entries + (PsbtEntry(b"\x08\x02scan", b"dleq"),))
+    tampered = PsbtV2(globals_map, parsed.inputs, parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="contains premature global DLEQ proof"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_missing_tx_modifiable():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    globals_map = PsbtMap(tuple(e for e in parsed.globals.entries if e.key_type != 0x06))
+    tampered = PsbtV2(globals_map, parsed.inputs, parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="missing tx_modifiable flags"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_cleared_modifiable_flags():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    # inputs modifiable only (0x01), outputs modifiable cleared
+    globals_map = PsbtMap(tuple(
+        e if e.key_type != 0x06 else PsbtEntry(b"\x06", b"\x01")
+        for e in parsed.globals.entries
+    ))
+    tampered = PsbtV2(globals_map, parsed.inputs, parsed.outputs).serialize()
+    with pytest.raises(VerificationError, match="inputs-modifiable and outputs-modifiable set"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_premature_silent_payment_script():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    outputs = list(parsed.outputs)
+    outputs[0] = PsbtMap(outputs[0].entries + (PsbtEntry(b"\x04", b"\x51\x20" + b"\x11" * 32),))
+    tampered = PsbtV2(parsed.globals, parsed.inputs, tuple(outputs)).serialize()
+    with pytest.raises(VerificationError, match="Silent Payment scriptPubKey must be empty before resolution"):
+        bind_intent(scenario, tampered)
+
+
+def test_bind_intent_rejects_mismatched_silent_payment_scan_key():
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    outputs = list(parsed.outputs)
+    outputs[0] = PsbtMap(tuple(
+        e if e.key_type != 0x09 else PsbtEntry(b"\x09", b"\x02" + b"\x33" * 65)
+        for e in outputs[0].entries
+    ))
+    tampered = PsbtV2(parsed.globals, parsed.inputs, tuple(outputs)).serialize()
+    with pytest.raises(VerificationError, match="Silent Payment scan key does not match recipient_id"):
+        bind_intent(scenario, tampered)
+
+
+def test_manifest_claim_fields_caps_external_fixture_scope():
+    scenario = _single_owner_scenario()
+    records = [
+        {"name": "caravan", "status": "passed", "validated": 1, "snapshots": 1},
+        {"name": "spdk", "status": "passed", "validated": 1, "snapshots": 1},
+        {"name": "btclib", "status": "passed", "validated": 1, "snapshots": 1},
+    ]
+    lab = {"status": "passed", "validated": 1, "snapshots": 1}
+
+    # Generated origin can produce evidence
+    gen_claim = manifest_claim_fields(
+        scenario, (), records, lab, coordinator_origin="generated"
+    )
+    assert gen_claim["verification_scope"] == "evidence"
+
+    # External fixture origin is strictly capped at interop-only
+    ext_claim = manifest_claim_fields(
+        scenario, (), records, lab, coordinator_origin="external-fixture"
+    )
+    assert ext_claim["verification_scope"] == "interop-only"
+    assert ext_claim["reason"] == "external-coordinator-fixture"
+    assert ext_claim["independent_check"] == "ran"
+
+    # External fixture with structural verification stays not-evidence
+    structural = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "verification": "structural",
+    })
+    struct_claim = manifest_claim_fields(
+        structural, (), records, lab, coordinator_origin="external-fixture"
+    )
+    assert struct_claim["verification_scope"] == "not-evidence"
+    assert struct_claim["reason"] == "structural"
+
+
+def test_scenario_provenance_parsing():
+    top_level = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "provenance": {"coordinator": "sparrow", "version": "test"},
+    })
+    assert top_level.provenance == {"coordinator": "sparrow", "version": "test"}
+
+    nested = Scenario.from_dict({
+        "name": "case", "suite": "bip375", "network": "regtest",
+        "signers": [{"name": "a", "backend": "coldcard", "seed_id": "test-a"}],
+        "suite_config": {"provenance": {"coordinator": "sparrow", "version": "nested"}},
+    })
+    assert nested.provenance == {"coordinator": "sparrow", "version": "nested"}
+
+    default = _single_owner_scenario()
+    assert default.provenance == {}

@@ -545,6 +545,21 @@ def _verify_scenario_intent(scenario: Scenario, parsed: PsbtV2) -> None:
                 f"input {index} amount {txout.value} does not match "
                 f"scenario amount_sat {expected_amount}"
             )
+        if "txid" in item:
+            expected_txid = bytes.fromhex(item["txid"])
+            actual_txid = parsed.inputs[index].get(b"\x0e")
+            if actual_txid != expected_txid and actual_txid != expected_txid[::-1]:
+                raise VerificationError(
+                    f"input {index} previous txid does not match scenario"
+                )
+        if "vout" in item:
+            expected_vout = int(item["vout"])
+            vout_bytes = parsed.inputs[index].get(b"\x0f")
+            actual_vout = int.from_bytes(vout_bytes, "little") if vout_bytes else None
+            if actual_vout != expected_vout:
+                raise VerificationError(
+                    f"input {index} vout {actual_vout} does not match scenario {expected_vout}"
+                )
     for index, item in enumerate(scenario.outputs):
         output = parsed.outputs[index]
         amount = int.from_bytes(output.get(b"\x03"), "little")
@@ -581,6 +596,134 @@ def _verify_scenario_intent(scenario: Scenario, parsed: PsbtV2) -> None:
                 f"output {index} has unsupported scenario type {output_type!r}"
             )
 
+
+
+def bind_intent(scenario: Scenario, psbt: bytes | PsbtV2) -> None:
+    """Validate that an initial PSBT matches scenario intent before signers run.
+
+    Enforces that the PSBT reflects declared inputs, outputs, amounts, and
+    recipients from the scenario; that Silent Payment output scriptPubKeys are
+    not yet derived; that tx_modifiable allows modifications; and that no
+    premature signer contributions (partial signatures, taproot signatures,
+    ECDH shares, or DLEQ proofs) are present.
+    """
+    if scenario.suite != "bip375" or not declares_intent(scenario):
+        return
+
+    parsed = parse_psbt(psbt) if isinstance(psbt, (bytes, bytearray)) else psbt
+
+    if len(parsed.inputs) != len(scenario.inputs):
+        raise VerificationError(
+            f"initial PSBT input count {len(parsed.inputs)} does not match scenario {len(scenario.inputs)}"
+        )
+    if len(parsed.outputs) != len(scenario.outputs):
+        raise VerificationError(
+            f"initial PSBT output count {len(parsed.outputs)} does not match scenario {len(scenario.outputs)}"
+        )
+
+    for index, item in enumerate(scenario.inputs):
+        inp = parsed.inputs[index]
+        txout = _input_txout(index, inp)
+        expected_type = item.get("type")
+        actual = _observed_input_type(inp, txout)
+        if actual != expected_type:
+            raise VerificationError(
+                f"input {index} script type is {actual}, scenario expects {expected_type}"
+            )
+        expected_amount = item.get("amount_sat")
+        if txout.value != expected_amount:
+            raise VerificationError(
+                f"input {index} amount {txout.value} does not match scenario amount_sat {expected_amount}"
+            )
+        if "txid" in item:
+            expected_txid = bytes.fromhex(item["txid"])
+            actual_txid = inp.get(b"\x0e")
+            if actual_txid != expected_txid and actual_txid != expected_txid[::-1]:
+                raise VerificationError(
+                    f"input {index} previous txid does not match scenario"
+                )
+        if "vout" in item:
+            expected_vout = int(item["vout"])
+            vout_bytes = inp.get(b"\x0f")
+            actual_vout = int.from_bytes(vout_bytes, "little") if vout_bytes else None
+            if actual_vout != expected_vout:
+                raise VerificationError(
+                    f"input {index} vout {actual_vout} does not match scenario {expected_vout}"
+                )
+
+        for entry in inp.entries:
+            if entry.key_type == 0x02:
+                raise VerificationError(
+                    f"initial PSBT input {index} contains premature partial signature"
+                )
+            if entry.key_type == 0x13:
+                raise VerificationError(
+                    f"initial PSBT input {index} contains premature tap key signature"
+                )
+            if entry.key_type == 0x1D:
+                raise VerificationError(
+                    f"initial PSBT input {index} contains premature ECDH share"
+                )
+            if entry.key_type == 0x1E:
+                raise VerificationError(
+                    f"initial PSBT input {index} contains premature DLEQ proof"
+                )
+
+    modifiable = parsed.globals.get(b"\x06")
+    if modifiable is None or len(modifiable) == 0:
+        raise VerificationError("initial PSBT missing tx_modifiable flags")
+    flags = modifiable[0]
+    if not (flags & _INPUTS_MODIFIABLE) or not (flags & _OUTPUTS_MODIFIABLE):
+        raise VerificationError(
+            "initial PSBT must have inputs-modifiable and outputs-modifiable set"
+        )
+
+    for entry in parsed.globals.entries:
+        if entry.key_type == 0x07:
+            raise VerificationError("initial PSBT contains premature global ECDH share")
+        if entry.key_type == 0x08:
+            raise VerificationError("initial PSBT contains premature global DLEQ proof")
+
+    for index, item in enumerate(scenario.outputs):
+        output = parsed.outputs[index]
+        amount_bytes = output.get(b"\x03")
+        if amount_bytes is None:
+            raise VerificationError(f"output {index} missing amount")
+        amount = int.from_bytes(amount_bytes, "little")
+        expected_amount = item.get("amount_sat")
+        if amount != expected_amount:
+            raise VerificationError(
+                f"output {index} amount {amount} does not match scenario amount_sat {expected_amount}"
+            )
+        output_type = item.get("type")
+        if output_type == "silent-payment":
+            recipient_id = item.get("recipient_id")
+            if not isinstance(recipient_id, str) or not recipient_id:
+                raise VerificationError(
+                    f"output {index} silent-payment output has no recipient_id"
+                )
+            expected = recipient_sp_info(recipient_id)
+            actual = output.get(b"\x09")
+            if actual != expected:
+                raise VerificationError(
+                    f"output {index} Silent Payment scan key does not match recipient_id {recipient_id!r}"
+                )
+            script = output.get(b"\x04")
+            if script is not None and script != b"":
+                raise VerificationError(
+                    f"output {index} Silent Payment scriptPubKey must be empty before resolution"
+                )
+        elif output_type in {"p2wpkh", "p2tr"}:
+            actual = output.get(b"\x04")
+            expected_script = expected_plain_output_script(output_type)
+            if actual != expected_script:
+                raise VerificationError(
+                    f"output {index} script does not match the {output_type} script the fixture creates"
+                )
+        else:
+            raise VerificationError(
+                f"output {index} has unsupported scenario type {output_type!r}"
+            )
 
 def verify_bip375_completion(scenario: Scenario, psbt: bytes) -> None:
     """Check a bip375 PSBT against the scenario.
@@ -767,6 +910,7 @@ def manifest_claim_fields(
     repairs: Sequence[object] = (),
     validator_records: Sequence = (),
     interop_lab: dict | None = None,
+    coordinator_origin: str = "generated",
 ) -> dict[str, str]:
     """Scope fields for a run manifest.
 
@@ -783,6 +927,17 @@ def manifest_claim_fields(
     records = list(validator_records)
     lab_status = "not-run" if interop_lab is None else str(interop_lab.get("status", "not-run"))
     fields["interop_lab_check"] = lab_status
+    if coordinator_origin == "external-fixture":
+        if fields.get("verification_scope") == "not-evidence":
+            fields["independent_check"] = "ran" if records else "not-run"
+            return fields
+        return {
+            "verification_scope": "interop-only",
+            "reason": "external-coordinator-fixture",
+            "independent_check": "ran" if records else "not-run",
+            "interop_lab_check": lab_status,
+        }
+
     if not records:
         fields["independent_check"] = "not-run"
         if "verification_scope" not in fields:
