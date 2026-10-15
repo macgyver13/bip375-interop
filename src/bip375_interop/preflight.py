@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
-from .adapters.spdk import spdk_cli_binary
+from .adapters.spdk import spdk_cli_binary, spdk_coordinator_binary
+from .adapters.sparrow import sparrow_coordinator_jar
 from .checkouts import CheckoutState, inspect_checkout
 from .errors import CheckoutError, InteropError
 from .models import Checkout, HarnessConfig, Scenario
@@ -24,6 +25,9 @@ def _required_checkouts(scenarios: Iterable[Scenario]) -> list[str]:
             names[backend_checkout(signer.backend)] = None
         for validator in scenario.validators:
             names[validator] = None
+        if scenario.coordinator:
+            names[scenario.coordinator] = None
+            names[scenario.extractor] = None
     return list(names)
 
 
@@ -86,6 +90,8 @@ def validator_build_problems(
     for scenario in scenarios:
         for name in scenario.validators:
             needed[name] = None
+        if scenario.extractor:
+            needed[scenario.extractor] = None
     problems: list[str] = []
     if "caravan" in needed:
         checkout = config.checkouts.get("caravan")
@@ -131,6 +137,32 @@ def run_preflight(config: HarnessConfig, scenarios: list[Scenario]) -> list[Chec
     if embit_problem:
         problems.append(embit_problem)
     problems.extend(validator_build_problems(config, scenarios))
+    for scenario in scenarios:
+        name = scenario.coordinator
+        checkout = config.checkouts.get(name)
+        if not name or checkout is None:
+            continue
+        path = {
+            "spdk": spdk_coordinator_binary(),
+            "btclib": checkout.path / ".venv/bin/python",
+            "caravan": checkout.path / "packages/caravan-psbt/dist/index.js",
+            "sparrow": sparrow_coordinator_jar(),
+        }[name]
+        if not path.is_file():
+            problems.append(f"{name} coordinator: {path} is not built (run bip375-interop build {name})")
+        for signer in scenario.signers:
+            signer_checkout = config.checkouts.get(backend_checkout(signer.backend))
+            if signer_checkout is None:
+                continue
+            try:
+                if signer.backend == "coldcard":
+                    from .adapters.coldcard import ColdcardAdapter
+                    problems.extend(ColdcardAdapter(signer_checkout.path).doctor())
+                elif signer.backend == "jade":
+                    from .adapters.jade import JadeAdapter
+                    JadeAdapter(signer_checkout.path).plan_worker()
+            except (ValueError, InteropError) as exc:
+                problems.append(str(exc))
     if problems:
         raise InteropError("preflight failed:\n" + "\n".join(f"  - {problem}" for problem in problems))
     return states

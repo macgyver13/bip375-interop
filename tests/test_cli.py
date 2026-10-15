@@ -147,3 +147,7 @@ def test_run_psbt_scenario_invokes_bind_intent_and_caps_claim(tmp_path: Path, mo
     with pytest.raises(VerificationError, match="tx_modifiable"):
         cli._run_psbt_scenario(config, scenario, bad_psbt)
     assert not rounds_called, "run_rounds must not be called when bind_intent fails"
+    manifest = json.loads(next(config.artifact_root.glob("*/manifest.json")).read_text())
+    assert manifest["coordinator_origin"] == "external-fixture"
+    assert manifest["provenance"] == dict(scenario.provenance)
+    assert manifest["input_psbt"] == str(bad_psbt)

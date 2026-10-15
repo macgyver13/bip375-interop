@@ -47,6 +47,7 @@ def select(
         entry for entry in entries
         if any(signer.backend == project for signer in entry.scenario.signers)
         or project in entry.scenario.validators
+        or project == entry.scenario.coordinator
     )
 
 

@@ -18,6 +18,22 @@ interop_lab_allowed_findings:
   - libwally-drops-taproot-sighash-all
   - libwally-drops-taproot-sighash-default
 scenarios:
+  bip375-spdk-coord-coldcard-single:
+    status: supported
+    reason: coordinator firmware roundtrip with independent finalization and validation
+    reference: docs/wallet-coordinator-plan.md
+  bip375-btclib-coord-jade-single:
+    status: supported
+    reason: coordinator firmware roundtrip with independent finalization and validation
+    reference: docs/wallet-coordinator-plan.md
+  bip375-caravan-coord-coldcard-jade:
+    status: supported
+    reason: coordinator firmware roundtrip with independent finalization and validation
+    reference: docs/wallet-coordinator-plan.md
+  bip375-sparrow-coord-coldcard-single:
+    status: supported
+    reason: coordinator firmware roundtrip with independent finalization and validation
+    reference: docs/wallet-coordinator-plan.md
   bip375-caravan-coldcard-jade-two-way:
     status: supported
     reason: passes, every snapshot also validated by Caravan

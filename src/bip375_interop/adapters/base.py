@@ -57,6 +57,19 @@ class CommandPlan:
     env: Mapping[str, str] = field(default_factory=dict)
 
 
+class CoordinatorAdapter(Protocol):
+    """Library commands consume a manifest prepared from authoritative scenario intent."""
+
+    backend: str
+    role: str
+
+    def plan_create(self, manifest_path: Path, out_path: Path) -> CommandPlan: ...
+
+    def plan_resolve(self, config_path: Path, in_path: Path, out_path: Path) -> CommandPlan: ...
+
+    def plan_finalize(self, config_path: Path, in_path: Path, out_path: Path) -> CommandPlan | None: ...
+
+
 @dataclass(frozen=True)
 class CommandResult:
     """Stable subset of ``subprocess.CompletedProcess`` returned by adapters."""

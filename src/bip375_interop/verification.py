@@ -539,6 +539,8 @@ def _verify_scenario_intent(scenario: Scenario, parsed: PsbtV2) -> None:
             raise VerificationError(
                 f"input {index} script type is {actual}, scenario expects {expected_type}"
             )
+        if "script_pubkey_hex" in item and txout.script_pubkey.data.hex() != item["script_pubkey_hex"]:
+            raise VerificationError(f"input {index} script does not match declared wallet key")
         expected_amount = item.get("amount_sat")
         if txout.value != expected_amount:
             raise VerificationError(
@@ -630,6 +632,8 @@ def bind_intent(scenario: Scenario, psbt: bytes | PsbtV2) -> None:
             raise VerificationError(
                 f"input {index} script type is {actual}, scenario expects {expected_type}"
             )
+        if "script_pubkey_hex" in item and txout.script_pubkey.data.hex() != item["script_pubkey_hex"]:
+            raise VerificationError(f"input {index} script does not match declared wallet key")
         expected_amount = item.get("amount_sat")
         if txout.value != expected_amount:
             raise VerificationError(
@@ -915,17 +919,19 @@ def manifest_claim_fields(
     validator_records: Sequence = (),
     interop_lab: dict | None = None,
     coordinator_origin: str = "generated",
+    *, coordinator_complete: bool = False, extractor_verified: bool = False,
 ) -> dict[str, str]:
     """Scope fields for a run manifest.
 
     ``evidence`` only when the scenario is full, strict, intent-declaring
-    bip375, both release-gate validators ran, and Interop Lab checked every snapshot.
+    bip375, all required independent validators ran, and Interop Lab checked every
+    snapshot. Coordinator cases also require completion and verified extraction.
     A full intent-bound bip375 run with no validator records is
     ``not-evidence`` with reason ``validator-skipped``. Structural, combiner,
     and MuSig2 claims keep their existing reasons.
     """
 
-    from .models import KNOWN_VALIDATORS
+    from .models import independent_validators
 
     fields = _scope_fields(run_claim(scenario, repairs=repairs, generated=True))
     records = list(validator_records)
@@ -957,7 +963,16 @@ def manifest_claim_fields(
         if item.get("status", "passed") == "passed"
         and int(item.get("validated", 0)) == int(item.get("snapshots", 0))
     }
-    release_ran = all(snapshots.get(name, 0) > 0 for name in KNOWN_VALIDATORS)
+    release_ran = all(snapshots.get(name, 0) > 0 for name in independent_validators(scenario))
+    if scenario.coordinator and (not coordinator_complete or not extractor_verified):
+        return {"verification_scope": "not-evidence", "reason": "coordinator-incomplete",
+                "independent_check": "ran", "interop_lab_check": lab_status}
+    if scenario.coordinator and not any(
+        signer.backend in {"coldcard", "jade", "seedsigner", "bitsaga", "bitsaga-seedsigner"}
+        for signer in scenario.signers
+    ):
+        return {"verification_scope": "interop-only", "reason": "software-signers",
+                "independent_check": "ran", "interop_lab_check": lab_status}
     lab_ran = (
         interop_lab is not None
         and lab_status == "passed"

@@ -23,7 +23,7 @@ from .regression import (
 )
 from .config import LOCK_NAME, load_config, load_scenario, read_lock, write_lock
 from .errors import InteropError
-from .models import KNOWN_VALIDATORS
+from .models import KNOWN_VALIDATORS, independent_validators
 from .psbt_maps import parse_psbt
 from .suites import KeyArchitecture
 from .suites import get_suite
@@ -105,6 +105,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-dirty", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
+    coordinator_list = sub.add_parser("coordinator-list")
+    coordinator_list.add_argument("--scenarios-dir", type=Path, default=Path("scenarios"))
+    coordinator_setup = sub.add_parser("coordinator-setup")
+    coordinator_setup.add_argument("scenario", type=Path)
+    coordinated = sub.add_parser("run-coordinator")
+    coordinated.add_argument("scenario", type=Path)
+    coordinated.add_argument("--release", action="store_true")
+    coordinated.add_argument("--progress-json", action="store_true")
+    _add_signer_order_args(coordinated)
     compare = sub.add_parser("compare", help="compare live checkouts with a baseline lock")
     compare.add_argument("--baseline-lock", type=Path, required=True)
     pin_cmd = sub.add_parser("pin", help="write interop.lock with the current commit id of every checkout")
@@ -374,7 +383,7 @@ def attach_bip375_validators(entries, validators=KNOWN_VALIDATORS):
     """Attach validators to bip375 scenarios. Does not rewrite weak modes."""
 
     return tuple(
-        replace(entry, scenario=replace(entry.scenario, validators=tuple(validators)))
+        replace(entry, scenario=replace(entry.scenario, validators=tuple(name for name in validators if name != entry.scenario.coordinator)))
         if entry.scenario.suite == "bip375" else entry
         for entry in entries
     )
@@ -405,7 +414,7 @@ def case_result_for_run(scenario, manifest: Path, *, generated: bool, release: b
             if item.get("status") == "passed" and item.get("validated", 0) > 0
             and item.get("validated") == item.get("snapshots")
         }
-        if not set(KNOWN_VALIDATORS) <= passed_validators:
+        if not set(independent_validators(scenario)) <= passed_validators:
             status = "failed"
             reason = "release validators did not check every required stage"
     if release and scenario.suite == "bip375" and payload.get("interop_lab", {}).get("status") != "passed":
@@ -442,12 +451,168 @@ def _with_utxo_source(payload: dict, utxo_source: str | None) -> dict:
     return {**payload, "utxo_source": utxo_source}
 
 
+def _run_coordinator_scenario(
+    config, scenario, signer_order=None, *, release=False, allowed_findings=None, on_stage=None,
+) -> dict:
+    """Execute library creation and resolution around the existing device round dance."""
+    from .adapters.base import execute_plan
+    from .coordinator import (
+        COORDINATOR_ADAPTERS, prepare_manifest, assert_created_inputs, assert_resolution_preserves_signatures,
+    )
+    from .verification import manifest_claim_fields
+    import subprocess
+
+    artifacts = ArtifactRun(config.artifact_root, scenario.name)
+    workers, states, stages = {}, [], []
+    repairs, validators = (), []
+    lab = {"status": "not-run", "reason": "not requested", "snapshots": 0, "validated": 0}
+    complete, extracted = False, False
+    summary = {"scenario": scenario.name, "coordinator": scenario.coordinator,
+               "extractor": scenario.extractor, "status": "failed"}
+    utxo_source = None
+
+    def stage(name, action):
+        record = {"name": name, "status": "running"}
+        stages.append(record)
+        if on_stage:
+            on_stage(name, "running", None)
+        try:
+            result = action()
+        except Exception as exc:
+            record.update(status="failed", reason=str(exc))
+            if on_stage:
+                on_stage(name, "failed", str(exc))
+            raise
+        record["status"] = "passed"
+        if on_stage:
+            on_stage(name, "passed", None)
+        return result
+
+    def command(plan, output):
+        result = execute_plan(plan, subprocess.run, check=False)
+        artifacts.write(plan.name + ".stdout.txt", result.stdout.encode())
+        artifacts.write(plan.name + ".stderr.txt", result.stderr.encode())
+        if result.returncode:
+            raise InteropError(f"{plan.name} failed: {result.stderr.strip()}")
+        if not output.is_file():
+            raise InteropError(f"{plan.name} did not write {output.name}")
+        return artifacts.write(output.name, output.read_bytes())
+
+    try:
+        states = stage("preflight", lambda: run_preflight(config, [scenario]))
+        scenario, manifest_data = stage("prepare-intent", lambda: prepare_manifest(scenario))
+        config_path = artifacts.write("coordinator.json", json.dumps(manifest_data, indent=2).encode())
+        adapter = COORDINATOR_ADAPTERS[scenario.coordinator](config.checkouts[scenario.coordinator].path)
+        created = artifacts.path / "created.psbt"
+        stage("create", lambda: command(adapter.plan_create(config_path, created), created))
+        initial = created.read_bytes()
+
+        def bind():
+            nonlocal utxo_source
+            utxo_source = require_input_utxos(initial)
+            bind_intent(scenario, initial)
+            assert_created_inputs(manifest_data, initial)
+        stage("bind-intent", bind)
+        workers, _ = stage("start-signers", lambda: _start_workers(config, scenario, artifacts))
+        rounds = scenario_rounds(scenario)
+        if signer_order is not None:
+            rounds = _reorder_rounds(rounds, signer_order)
+        signed, repairs = stage("signers", lambda: run_rounds(
+            initial, rounds, workers, artifacts, scenario.merge_policy, scenario=scenario,
+        ))
+        signed_path = artifacts.write("signed.psbt", signed)
+        # Devices resolve while signing; their full share/proof coverage is checked
+        # before the coordinator independently derives the same output scripts.
+        stage("share-precondition", lambda: verify_bip375_completion(scenario, signed))
+        resolved = artifacts.path / "resolved.psbt"
+        stage("resolve", lambda: command(adapter.plan_resolve(config_path, signed_path, resolved), resolved))
+        def verify_resolved():
+            assert_resolution_preserves_signatures(signed, resolved.read_bytes())
+            verify_bip375_completion(scenario, resolved.read_bytes())
+        stage("verify-resolved", verify_resolved)
+        final = artifacts.write("final.psbt", resolved.read_bytes())
+        summary["final_psbt"] = str(final)
+        coordinator_tx = artifacts.path / "coordinator.tx"
+        finalizer = adapter.plan_finalize(config_path, final, coordinator_tx)
+        if finalizer is not None:
+            stage("coordinator-finalize", lambda: command(finalizer, coordinator_tx))
+        extraction_dir = artifacts.path / "extraction"
+        extraction_dir.mkdir()
+        finalized = extraction_dir / "finalized.psbt"
+        raw_tx = extraction_dir / "extracted.tx"
+        extractor = _VALIDATOR_ADAPTERS[scenario.extractor](config.checkouts[scenario.extractor].path)
+        stage("independent-extract", lambda: extractor.extract(final, finalized, raw_tx))
+        artifacts.write("extraction/finalized.psbt", finalized.read_bytes())
+        artifacts.write("extraction/extracted.tx", raw_tx.read_bytes())
+        summary.update(raw_tx=str(raw_tx), finalized_psbt=str(finalized))
+
+        def check_transaction():
+            from embit.transaction import Transaction
+            from embit.silent_payments import SilentPaymentsPSBT
+            tx = Transaction.parse(raw_tx.read_bytes())
+            expected = SilentPaymentsPSBT.parse(final.read_bytes()).tx
+            finalized_tx = SilentPaymentsPSBT.parse(finalized.read_bytes()).tx
+            if tx.txid() != expected.txid() or finalized_tx.txid() != expected.txid():
+                raise InteropError("extractor changed the signed transaction")
+            if finalizer is not None and coordinator_tx.read_bytes() != raw_tx.read_bytes():
+                raise InteropError("coordinator and independent extractor produced different transactions")
+        stage("verify-extracted", check_transaction)
+        extracted = True
+        def validate():
+            nonlocal validators
+            validators = _run_validators(config, scenario, artifacts)
+            failed = [item for item in validators if item["status"] != "passed"]
+            if failed:
+                raise InteropError("; ".join(item["error"] for item in failed))
+        stage("validators", validate)
+        lab = _interop_stage(artifacts, release, allowed_findings or set())
+        stages.append({"name": "interop-lab", "status": lab["status"], "reason": lab.get("reason")})
+        if on_stage:
+            on_stage("interop-lab", lab["status"], lab.get("reason"))
+        complete = True
+        summary.update(status="passed", final_psbt=str(final), raw_tx=str(raw_tx),
+                       finalized_psbt=str(finalized), bytes=final.stat().st_size)
+        if lab["status"] == "failed":
+            summary.update(status="failed", error=lab.get("reason") or "Interop Lab rejected snapshots",
+                           failed_stage="interop-lab")
+    except Exception as exc:
+        summary.update(error=str(exc), failed_stage=next(
+            (item["name"] for item in reversed(stages) if item["status"] == "failed"),
+            "validators" if validators else "setup",
+        ))
+    finally:
+        for worker in workers.values():
+            worker.stop()
+    scope = manifest_claim_fields(
+        scenario, repairs, validators, lab,
+        coordinator_complete=complete, extractor_verified=extracted,
+    )
+    if not complete:
+        scope = {**scope, "verification_scope": "not-evidence", "reason": "coordinator-incomplete"}
+    if release and scope.get("verification_scope") != "evidence" and summary["status"] == "passed":
+        summary.update(status="completed", reason=scope.get("reason"))
+    payload = {**summary, **scope, "signers": [asdict(item) for item in scenario.signers],
+               "suite": scenario.suite, "checkouts": [asdict(item) for item in states],
+               "merge_policy": scenario.merge_policy, "verification": scenario.verification,
+               "repairs": list(repairs), "validators": validators, "interop_lab": lab,
+               "stages": stages, "coordinator_origin": "generated",
+               "coordinator_completed": complete, "extractor_verified": extracted}
+    path = artifacts.finalize(_with_utxo_source(payload, utxo_source))
+    return {**summary, **scope, "manifest": str(path), "stages": stages}
+
+
 def _run_generated_scenario(
     config, scenario, signer_order: tuple[str, ...] | None = None,
     *, release: bool = False, allowed_findings: set[str] | None = None,
 ) -> tuple[Path, Path, int]:
     """Run one generated BIP-375 scenario with durable evidence on failure."""
 
+    if scenario.coordinator:
+        result = _run_coordinator_scenario(config, scenario, signer_order,
+                                          release=release, allowed_findings=allowed_findings)
+        if result["status"] == "failed":
+            raise InteropError(f"{result['error']} (manifest: {result['manifest']})")
+        return Path(result["final_psbt"]), Path(result["manifest"]), result["bytes"]
     run_artifacts = ArtifactRun(config.artifact_root, scenario.name)
     workers, states = {}, []
     utxo_source = None
@@ -546,6 +711,8 @@ def _run_psbt_scenario(
             "suite": scenario.suite,
             "input_psbt": str(psbt_path),
             "input_psbt_sha256": hashlib.sha256(psbt_bytes).hexdigest(),
+            "provenance": dict(scenario.provenance),
+            "coordinator_origin": "external-fixture",
             "descriptor": descriptor,
             "rounds": [{"phase": item.name, "signers": list(item.signers)} for item in rounds],
             "verification": scenario.verification,
@@ -564,6 +731,9 @@ def _run_psbt_scenario(
             "suite": scenario.suite,
             "status": "failed",
             "error": str(exc),
+            "input_psbt": str(psbt_path),
+            "provenance": dict(scenario.provenance),
+            "coordinator_origin": "external-fixture",
             "checkouts": [asdict(state) for state in states],
             "interop_lab": interop_lab,
             "stages": _stage_records(validators, interop_lab, parser_ran=False),
@@ -658,6 +828,28 @@ def main(argv: list[str] | None = None) -> int:
         use_checkout_embit(config)
         if args.allow_dirty:
             config = replace(config, allow_dirty=True)
+        if args.command == "coordinator-list":
+            print(json.dumps({"cases": [
+                {"scenario": entry.scenario.name, "path": str(entry.path.resolve()),
+                 "coordinator": entry.scenario.coordinator, "extractor": entry.scenario.extractor,
+                 "validators": list(entry.scenario.validators)}
+                for entry in discover(args.scenarios_dir)
+                if entry.scenario.coordinator and (config.suites is None or entry.scenario.suite in config.suites)
+            ]}, indent=2))
+            return 0
+        if args.command == "coordinator-setup":
+            scenario = load_scenario(args.scenario)
+            problems = []
+            try:
+                from .coordinator import prepare_manifest
+                get_suite(scenario.suite).validate(scenario)
+                prepare_manifest(scenario)
+                run_preflight(config, [scenario])
+            except (InteropError, ValueError) as exc:
+                problems.append(str(exc))
+            print(json.dumps({"ready": not problems, "problems": problems,
+                              "coordinator": scenario.coordinator, "extractor": scenario.extractor}, indent=2))
+            return int(bool(problems))
         if args.command == "compare":
             print(json.dumps(compare_checkouts(config, args.baseline_lock), indent=2))
             return 0
@@ -878,6 +1070,24 @@ def main(argv: list[str] | None = None) -> int:
                 for item in rounds
             ], indent=2))
             return 0
+        if args.command == "run-coordinator":
+            if not scenario.coordinator:
+                raise InteropError("run-coordinator requires a coordinator scenario")
+            allowed = set()
+            if args.release:
+                expectations_path = args.config.parent / "expectations.yaml"
+                require_lock_digest(expectations_path, args.config.parent / LOCK_NAME)
+                allowed = interop_lab_allowed_findings(expectations_path)
+            def coordinator_progress(name, status, reason):
+                if args.progress_json:
+                    print(json.dumps({"event": "coordinator-stage", "stage": name,
+                                      "status": status, "reason": reason}), file=sys.stderr, flush=True)
+            result = _run_coordinator_scenario(
+                config, scenario, signer_order, release=args.release,
+                allowed_findings=allowed, on_stage=coordinator_progress,
+            )
+            print(json.dumps(result, indent=2))
+            return int(result["status"] == "failed" or (args.release and result.get("verification_scope") != "evidence"))
         if args.command == "run-generated":
             final_psbt, manifest, size = _run_generated_scenario(config, scenario, signer_order)
             print(json.dumps(run_summary(final_psbt, manifest, size), indent=2))

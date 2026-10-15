@@ -1,0 +1,29 @@
+name: bip375-caravan-coord-coldcard-jade
+suite: bip375
+network: regtest
+coordinator: caravan
+extractor: spdk
+signers:
+- name: coldcard-a
+  backend: coldcard
+  seed_id: test-a
+- name: jade-b
+  backend: jade
+  seed_id: test-b
+suite_config:
+  contribution_mode: per-input
+inputs:
+- owner: coldcard-a
+  type: p2wpkh
+  amount_sat: 100000
+  txid: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+  vout: 0
+- owner: jade-b
+  type: p2wpkh
+  amount_sat: 100000
+  txid: 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
+  vout: 1
+outputs:
+- type: silent-payment
+  recipient_id: recipient-a
+  amount_sat: 199000

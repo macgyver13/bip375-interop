@@ -159,7 +159,7 @@ def test_release_case_fails_when_lab_is_not_run(tmp_path):
         "verification_scope": "not-evidence", "reason": "interop-lab-skipped",
         "validators": [], "interop_lab": {"status": "not-run", "reason": "Docker is missing"},
     }))
-    scenario = SimpleNamespace(name="plain", suite="bip375", verification="full",
+    scenario = SimpleNamespace(name="plain", suite="bip375", coordinator=None, verification="full",
                                merge_policy="strict", inputs=({"owner": "a"},),
                                outputs=({"type": "silent-payment"},))
     result = case_result_for_run(scenario, manifest, generated=True, release=True)
@@ -174,7 +174,7 @@ def test_release_case_fails_when_independent_validator_is_missing(tmp_path):
         "validators": [{"name": "caravan", "status": "passed", "validated": 1}],
         "interop_lab": {"status": "passed", "snapshots": 1, "validated": 1},
     }))
-    scenario = SimpleNamespace(name="plain", suite="bip375", verification="full",
+    scenario = SimpleNamespace(name="plain", suite="bip375", coordinator=None, verification="full",
                                merge_policy="strict", inputs=({"owner": "a"},),
                                outputs=({"type": "silent-payment"},))
     result = case_result_for_run(scenario, manifest, generated=True, release=True)
