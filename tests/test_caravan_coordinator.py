@@ -102,3 +102,14 @@ def test_coordinator_real_dist_create_and_precondition_rejection(tmp_path: Path)
     psbt_resolved = tmp_path / "resolved.psbt"
     with pytest.raises(CaravanCoordinatorError, match="incomplete ECDH coverage"):
         adapter.resolve(manifest_path, psbt_created, psbt_resolved)
+
+
+@pytest.mark.parametrize("input_type", ["p2wpkh", "p2tr"])
+@pytest.mark.parametrize("root_path", [False, True])
+def test_declared_wallet_lifecycle(tmp_path: Path, input_type: str, root_path: bool):
+    from test_spdk_coordinator import assert_wallet_lifecycle
+
+    if not (BASELINE_CHECKOUT / "packages/caravan-psbt/dist/index.js").is_file():
+        pytest.skip("Caravan dist not built")
+    adapter = CaravanCoordinatorAdapter(BASELINE_CHECKOUT)
+    assert_wallet_lifecycle(adapter, tmp_path, input_type, root_path)

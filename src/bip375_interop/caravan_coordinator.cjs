@@ -21,14 +21,42 @@ if (!distPath || !command) {
 
 const { PsbtV2 } = require(path.resolve(distPath));
 
-function parseDerivationPath(pathStr) {
-  if (!pathStr || pathStr === "m" || pathStr === "") return [];
-  const parts = pathStr.replace(/^m\//, "").split("/");
-  return parts.map((part) => {
-    const hardened = part.endsWith("h") || part.endsWith("'");
-    const num = parseInt(hardened ? part.slice(0, -1) : part, 10);
-    return hardened ? num + 0x80000000 : num;
-  });
+function derivationPathString(pathValue = []) {
+  if (typeof pathValue === "string") return pathValue;
+  return "m" + pathValue.map((index) => {
+    if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
+      throw new Error("Derivation path index must be a uint32.");
+    }
+    return index >= 0x80000000 ? `/${index - 0x80000000}'` : `/${index}`;
+  }).join("");
+}
+
+function xonlyPublicKey(hex) {
+  const key = Buffer.from(hex, "hex");
+  if (key.length === 32) return key;
+  if (key.length === 33 && (key[0] === 2 || key[0] === 3)) return key.subarray(1);
+  throw new Error("Taproot public key must be x-only or compressed.");
+}
+
+function addInputKeyMetadata(psbt, inputIndex, inp) {
+  // The pinned builder rejects root paths and has no BIP-371 setters.
+  // Keep map access here and reparse through PsbtV2 before exporting.
+  const map = psbt.inputMaps[inputIndex];
+  for (const derivation of inp.bip32_derivations || []) {
+    if (derivationPathString(derivation.path) === "m") {
+      map.set("06" + derivation.pubkey_hex, Buffer.from(derivation.master_fingerprint_hex, "hex"));
+    }
+  }
+  if (inp.taproot_internal_key_hex) {
+    map.set("17", xonlyPublicKey(inp.taproot_internal_key_hex));
+  }
+  for (const derivation of inp.taproot_bip32_derivations || []) {
+    const nodes = derivation.path || [];
+    const origin = Buffer.alloc(1 + 4 + nodes.length * 4);
+    Buffer.from(derivation.master_fingerprint_hex, "hex").copy(origin, 1);
+    nodes.forEach((index, position) => origin.writeUInt32LE(index, 5 + position * 4));
+    map.set("16" + xonlyPublicKey(derivation.pubkey_hex).toString("hex"), origin);
+  }
 }
 
 function runCreate(manifestPath, outPath) {
@@ -49,7 +77,7 @@ function runCreate(manifestPath, outPath) {
         d.master_fingerprint_hex || "00000000",
         "hex"
       );
-      const pathStr = typeof d.path === "string" ? d.path : "m/0";
+      const pathStr = derivationPathString(d.path);
       return {
         pubkey,
         masterFingerprint,
@@ -65,25 +93,29 @@ function runCreate(manifestPath, outPath) {
         amount,
         script,
       },
-      bip32Derivation: bip32Derivation.length > 0 ? bip32Derivation : undefined,
+      bip32Derivation: bip32Derivation.filter((derivation) => derivation.path !== "m"),
       sighashType: inp.sighash_type !== undefined ? inp.sighash_type : 1, // SIGHASH_ALL
     };
 
     psbt.addInput(inputObj);
+    const inputIndex = psbt.PSBT_GLOBAL_INPUT_COUNT - 1;
+    psbt.setInputSequence(inputIndex, sequence);
+    addInputKeyMetadata(psbt, inputIndex, inp);
   }
 
   for (const rec of manifest.recipients || []) {
     const amount = parseInt(rec.amount_sat, 10);
-    const bscan = Buffer.from(rec.scan_pubkey_hex, "hex");
-    const bspend = Buffer.from(rec.spend_pubkey_hex, "hex");
-
-    psbt.addOutput({
-      amount,
-      silentPayment: {
-        bscan,
-        bspend,
-      },
-    });
+    if (rec.script_pubkey_hex !== undefined) {
+      psbt.addOutput({ amount, script: Buffer.from(rec.script_pubkey_hex, "hex") });
+    } else {
+      psbt.addOutput({
+        amount,
+        silentPayment: {
+          bscan: Buffer.from(rec.scan_pubkey_hex, "hex"),
+          bspend: Buffer.from(rec.spend_pubkey_hex, "hex"),
+        },
+      });
+    }
   }
 
   // Also support any plain outputs if declared
@@ -96,7 +128,8 @@ function runCreate(manifestPath, outPath) {
     });
   }
 
-  fs.writeFileSync(outPath, Buffer.from(psbt.serialize(), "base64"));
+  const validated = new PsbtV2(Buffer.from(psbt.serialize(), "base64"));
+  fs.writeFileSync(outPath, Buffer.from(validated.serialize(), "base64"));
 }
 
 function runResolve(configPath, inPath, outPath) {
