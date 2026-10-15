@@ -43,12 +43,70 @@ enum Action {
     Check,
     PinPreview,
     Pin,
+    CoordinatorList,
+    CoordinatorSetup,
+    CoordinatorRun,
 }
 
 enum Event {
     Comparison(Result<Value, String>),
     Progress(Value),
     Finished(Action, i32, String, String),
+}
+
+#[derive(Default)]
+struct CoordinatorWorkflow {
+    cases: Vec<Value>,
+    selected: Option<usize>,
+    setup: Option<Value>,
+    summary: Option<Value>,
+    stages: Vec<Value>,
+    exit_code: Option<i32>,
+    error: Option<String>,
+}
+
+impl CoordinatorWorkflow {
+    fn case(&self) -> Option<&Value> {
+        self.selected.and_then(|index| self.cases.get(index))
+    }
+
+    fn scenario_path(&self) -> Option<&str> {
+        self.case()?.get("path")?.as_str()
+    }
+
+    fn ready(&self) -> bool {
+        self.scenario_path().is_some()
+            && self.setup.as_ref().is_some_and(|setup| {
+                setup["ready"] == true && setup["problems"].as_array().is_some_and(Vec::is_empty)
+            })
+    }
+
+    fn invalidate(&mut self) {
+        self.setup = None;
+        self.summary = None;
+        self.stages.clear();
+        self.exit_code = None;
+        self.error = None;
+    }
+
+    fn select(&mut self, index: usize) {
+        if self.selected != Some(index) {
+            self.selected = Some(index);
+            self.invalidate();
+        }
+    }
+
+    fn record_stage(&mut self, stage: Value) {
+        if let Some(previous) = self
+            .stages
+            .iter_mut()
+            .find(|item| item["name"] == stage["name"])
+        {
+            *previous = stage;
+        } else {
+            self.stages.push(stage);
+        }
+    }
 }
 
 struct App {
@@ -73,6 +131,8 @@ struct App {
     comparison: Option<Value>,
     comparison_error: Option<String>,
     reviewed_checkout: Option<String>,
+    coordinator_view: bool,
+    coordinator: CoordinatorWorkflow,
 }
 
 impl App {
@@ -100,6 +160,25 @@ impl App {
             comparison: None,
             comparison_error: None,
             reviewed_checkout: None,
+            coordinator_view: false,
+            coordinator: CoordinatorWorkflow::default(),
+        }
+    }
+
+    fn select_profile(&mut self, profile: usize) {
+        self.profile = profile;
+        self.coordinator = CoordinatorWorkflow::default();
+        self.pin_reviewed = false;
+        self.pin_changes = None;
+        self.selection = None;
+        self.doctor = None;
+        self.summary = None;
+        self.report = None;
+        self.comparison = None;
+        self.comparison_error = None;
+        self.reviewed_checkout = None;
+        if self.coordinator_view {
+            self.message.clear();
         }
     }
 
@@ -119,6 +198,13 @@ impl App {
         if self.running.is_some() {
             return;
         }
+        if action == Action::CoordinatorRun && !self.coordinator.ready() {
+            return;
+        }
+        let scenario = self.coordinator.scenario_path().map(str::to_owned);
+        if matches!(action, Action::CoordinatorSetup | Action::CoordinatorRun) && scenario.is_none() {
+            return;
+        }
         self.running = Some(action);
         match action {
             Action::Compare => self.comparison_error = None,
@@ -134,6 +220,17 @@ impl App {
                 self.pin_changes = None;
             }
             Action::Pin => {}
+            Action::CoordinatorList => self.coordinator = CoordinatorWorkflow::default(),
+            Action::CoordinatorSetup => {
+                self.coordinator.setup = None;
+                self.coordinator.error = None;
+            }
+            Action::CoordinatorRun => {
+                self.coordinator.summary = None;
+                self.coordinator.stages.clear();
+                self.coordinator.exit_code = None;
+                self.coordinator.error = None;
+            }
         }
         self.message.clear();
         self.progress.clear();
@@ -150,7 +247,7 @@ impl App {
             if action == Action::Doctor && baseline_lock.is_some() {
                 let comparison = run_cli(
                     &root, &config, &project, allow_dirty, Action::Compare,
-                    baseline_lock.as_deref(), sender.clone(),
+                    baseline_lock.as_deref(), None, sender.clone(),
                 ).and_then(|(code, stdout, stderr)| {
                     if code == 0 {
                         serde_json::from_str(&stdout).map_err(|error| error.to_string())
@@ -167,6 +264,7 @@ impl App {
                 allow_dirty,
                 action,
                 baseline_lock.as_deref(),
+                scenario.as_deref(),
                 sender.clone(),
             );
             let (code, stdout, stderr) = match result {
@@ -188,6 +286,14 @@ impl App {
                     }
                 },
                 Event::Progress(value) => {
+                    if value["event"] == "coordinator-stage" {
+                        if self.running == Some(Action::CoordinatorRun) {
+                            self.coordinator.record_stage(serde_json::json!({
+                                "name": value["stage"], "status": value["status"], "reason": value["reason"],
+                            }));
+                        }
+                        continue;
+                    }
                     let stage = value["stage"].as_str().unwrap_or("");
                     if stage == "baseline-comparison" {
                         if let Some(comparison) = value.get("comparison") {
@@ -239,6 +345,10 @@ impl App {
 
     fn finish(&mut self, action: Action, code: i32, stdout: &str, stderr: &str) {
         let parsed = serde_json::from_str::<Value>(stdout).ok();
+        if matches!(action, Action::CoordinatorList | Action::CoordinatorSetup | Action::CoordinatorRun) {
+            self.finish_coordinator(action, code, parsed, stdout, stderr);
+            return;
+        }
         if parsed.is_none() || (code != 0 && action != Action::Check) {
             self.message = format!(
                 "Could not complete: {}",
@@ -295,12 +405,159 @@ impl App {
                 self.pin_reviewed = self.pin_changes.is_some();
                 self.message = "Review these proposed revisions before updating the lock.".into();
             }
+            Action::CoordinatorList | Action::CoordinatorSetup | Action::CoordinatorRun => unreachable!(),
             Action::Pin => {
                 self.pin_reviewed = false;
                 self.pin_changes = None;
                 self.message = "Pins updated. Run the full check, review changed results, then update expectations together with the lock.".into();
             }
         }
+    }
+
+    fn finish_coordinator(&mut self, action: Action, code: i32, parsed: Option<Value>, stdout: &str, stderr: &str) {
+        if action == Action::CoordinatorSetup {
+            if let Some(mut setup) = parsed {
+                if code != 0 { setup["ready"] = Value::Bool(false); }
+                self.coordinator.setup = Some(setup);
+                self.message = if self.coordinator.ready() {
+                    "Coordinator prerequisites passed. The full roundtrip is ready to run.".into()
+                } else {
+                    "Coordinator setup is blocked. Review the problems below.".into()
+                };
+                return;
+            }
+        } else if action == Action::CoordinatorRun {
+            self.coordinator.exit_code = Some(code);
+            if let Some(summary) = parsed {
+                for stage in summary["stages"].as_array().into_iter().flatten() {
+                    self.coordinator.record_stage(stage.clone());
+                }
+                self.coordinator.error = summary["error"].as_str().map(str::to_owned);
+                if code != 0 && self.coordinator.error.is_none() && !stderr.trim().is_empty() {
+                    self.coordinator.error = Some(stderr.trim().trim_start_matches("error: ").into());
+                }
+                self.message = if code == 0 {
+                    "Coordinator roundtrip finished. Review the evidence scope and artifacts below.".into()
+                } else if summary["status"] == "completed" {
+                    "Roundtrip completed; the full release gate was not satisfied.".into()
+                } else {
+                    "Coordinator roundtrip failed. Review the recorded stages and artifacts below.".into()
+                };
+                self.coordinator.summary = Some(summary);
+                return;
+            }
+        } else if code == 0 {
+            if let Some(cases) = parsed.as_ref().and_then(|value| value["cases"].as_array()) {
+                self.coordinator.cases = cases.clone();
+                self.coordinator.selected = (!cases.is_empty()).then_some(0);
+                self.message = if cases.is_empty() {
+                    "No coordinator scenarios are available in this profile.".into()
+                } else {
+                    "Choose a coordinator case and check its prerequisites.".into()
+                };
+                return;
+            }
+        }
+        let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim().trim_start_matches("error: ") };
+        let error = format!("Could not complete coordinator workflow (exit {code}): {detail}");
+        self.message = error.clone();
+        self.coordinator.error = Some(error);
+    }
+
+    fn coordinator_ui(&mut self, ui: &mut egui::Ui, missing_profile: bool) {
+        ui.heading("Coordinator PSBT roundtrip");
+        ui.label("Create from the scenario, complete signer rounds, resolve outputs, finalize and extract, then run independent release checks.");
+        let idle = self.running.is_none() && !missing_profile;
+        ui.add_enabled_ui(idle, |ui| {
+            if ui.button("1. List coordinator cases").clicked() {
+                self.start(Action::CoordinatorList);
+            }
+            let mut selected = self.coordinator.selected;
+            egui::ComboBox::from_id_salt("coordinator-case")
+                .selected_text(self.coordinator.case().and_then(|case| case["scenario"].as_str()).unwrap_or("List cases first"))
+                .show_ui(ui, |ui| {
+                    for (index, case) in self.coordinator.cases.iter().enumerate() {
+                        ui.selectable_value(&mut selected, Some(index), case["scenario"].as_str().unwrap_or("?"));
+                    }
+                });
+            if let Some(index) = selected {
+                if self.coordinator.selected != Some(index) {
+                    self.message.clear();
+                    self.coordinator.select(index);
+                }
+            }
+        });
+        if let Some(case) = self.coordinator.case() {
+            ui.label(format!("Coordinator: {}   Extractor: {}", case["coordinator"].as_str().unwrap_or("?"), case["extractor"].as_str().unwrap_or("?")));
+            let validators: Vec<_> = case["validators"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            ui.label(format!("Independent validators: {}", validators.join(", ")));
+            ui.small(case["path"].as_str().unwrap_or(""));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(idle && self.coordinator.scenario_path().is_some(), egui::Button::new("2. Check coordinator setup")).clicked() {
+                self.start(Action::CoordinatorSetup);
+            }
+            if ui.add_enabled(idle && self.coordinator.ready(), egui::Button::new("3. Run full roundtrip")).clicked() {
+                self.start(Action::CoordinatorRun);
+            }
+            self.setup_guide_link(ui);
+        });
+        if let Some(setup) = &self.coordinator.setup {
+            ui.label(if self.coordinator.ready() { "Setup: ready" } else { "Setup: blocked" });
+            ui.label(format!("Checked coordinator: {}   Extractor: {}", setup["coordinator"].as_str().unwrap_or("?"), setup["extractor"].as_str().unwrap_or("?")));
+            for problem in setup["problems"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                ui.colored_label(egui::Color32::YELLOW, problem);
+            }
+        }
+        if self.running == Some(Action::CoordinatorRun) {
+            ui.spinner();
+            ui.label("Roundtrip running…");
+        }
+        ui.label(&self.message);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Some(code) = self.coordinator.exit_code {
+                let status = self.coordinator.summary.as_ref().and_then(|summary| summary["status"].as_str())
+                    .unwrap_or(if code == 0 { "completed" } else { "failed" });
+                ui.label(format!("Execution: {status}"));
+                if code != 0 { ui.label(format!("Release gate: not satisfied (exit {code})")); }
+            }
+            if let Some(error) = &self.coordinator.error {
+                ui.colored_label(egui::Color32::RED, error);
+            }
+            if let Some(summary) = &self.coordinator.summary {
+                if let Some(stage) = summary["failed_stage"].as_str() {
+                    ui.colored_label(egui::Color32::RED, format!("Failed stage: {stage}"));
+                }
+                ui.label(format!("Coordinator: {}   Extractor: {}", summary["coordinator"].as_str().unwrap_or("?"), summary["extractor"].as_str().unwrap_or("?")));
+                ui.strong(format!("Evidence scope: {}", summary["verification_scope"].as_str().unwrap_or("not reported")));
+                ui.label(format!("Independent check: {}   Interop Lab: {}", summary["independent_check"].as_str().unwrap_or("not reported"), summary["interop_lab_check"].as_str().unwrap_or("not reported")));
+                for (key, label) in [("final_psbt", "Signed PSBT"), ("finalized_psbt", "Finalized PSBT"), ("raw_tx", "Raw transaction"), ("manifest", "Run manifest")] {
+                    if let Some(path) = summary[key].as_str() {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(label).clicked() {
+                                let path = Path::new(path);
+                                let path = if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
+                                if let Err(error) = report_url(&path).and_then(|url| webbrowser::open(url.as_str()).map_err(|error| error.to_string())) {
+                                    self.coordinator.error = Some(format!("Could not open {label}: {error}"));
+                                }
+                            }
+                            ui.small(path);
+                        });
+                    }
+                }
+            }
+            for stage in &self.coordinator.stages {
+                let text = format!("{}: {}", stage["name"].as_str().unwrap_or("?"), stage["status"].as_str().unwrap_or("?"));
+                if stage["status"] == "failed" {
+                    ui.colored_label(egui::Color32::RED, text);
+                } else {
+                    ui.label(text);
+                }
+                if let Some(reason) = stage["reason"].as_str() {
+                    ui.label(reason);
+                }
+            }
+        });
     }
 
     fn set_comparison(&mut self, comparison: Value) {
@@ -589,6 +846,7 @@ fn run_cli(
     allow_dirty: bool,
     action: Action,
     baseline_lock: Option<&str>,
+    scenario: Option<&str>,
     sender: Sender<Event>,
 ) -> Result<(i32, String, String), String> {
     let local_python = root.join(".venv/bin/python");
@@ -609,7 +867,7 @@ fn run_cli(
                 std::env::var_os("HOME").as_deref(),
             )?,
         )
-        .args(cli_arguments(config, project, allow_dirty, action, baseline_lock));
+        .args(cli_arguments(config, project, allow_dirty, action, baseline_lock, scenario));
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -644,7 +902,7 @@ fn run_cli(
 }
 
 fn cli_arguments(config: &str, project: &str, allow_dirty: bool, action: Action,
-                 baseline_lock: Option<&str>) -> Vec<String> {
+                 baseline_lock: Option<&str>, scenario: Option<&str>) -> Vec<String> {
     let mut args = vec!["-m", "bip375_interop.cli", "--config", config];
     if allow_dirty && !matches!(action, Action::PinPreview | Action::Pin | Action::Compare) {
         args.push("--allow-dirty");
@@ -661,6 +919,9 @@ fn cli_arguments(config: &str, project: &str, allow_dirty: bool, action: Action,
         }
         Action::PinPreview => args.extend(["pin", "--dry-run"]),
         Action::Pin => args.push("pin"),
+        Action::CoordinatorList => args.push("coordinator-list"),
+        Action::CoordinatorSetup => args.extend(["coordinator-setup", scenario.unwrap()]),
+        Action::CoordinatorRun => args.extend(["run-coordinator", scenario.unwrap(), "--progress-json", "--release"]),
     }
     args.into_iter().map(str::to_string).collect()
 }
@@ -674,7 +935,13 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("BIP-375 interoperability");
-            ui.label("Choose what changed, review coverage, and see why a case needs attention.");
+            ui.add_enabled_ui(self.running.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.coordinator_view, false, "Regression checks");
+                    ui.selectable_value(&mut self.coordinator_view, true, "Coordinator roundtrip");
+                });
+            });
+            ui.label(if self.coordinator_view { "Choose a coordinator case and verify its full PSBT roundtrip." } else { "Choose what changed, review coverage, and see why a case needs attention." });
             ui.separator();
             ui.add_enabled_ui(self.running.is_none(), |ui| {
             ui.horizontal(|ui| {
@@ -684,38 +951,37 @@ impl eframe::App for App {
                     .show_ui(ui, |ui| {
                         for (index, (name, _)) in PROFILES.iter().enumerate() {
                             if ui.selectable_value(&mut self.profile, index, *name).changed() {
-                                self.pin_reviewed = false;
-                                self.pin_changes = None;
-                                self.selection = None;
-                                self.doctor = None;
-                                self.summary = None;
-                                self.report = None;
-                                self.comparison = None;
-                                self.comparison_error = None;
-                                self.reviewed_checkout = None;
+                                self.select_profile(index);
                             }
                         }
                     });
-                ui.label("Changed code");
-                egui::ComboBox::from_id_salt("project")
-                    .selected_text(PROJECTS[self.project])
-                    .show_ui(ui, |ui| {
-                        for (index, name) in PROJECTS.iter().enumerate() {
-                            if ui.selectable_value(&mut self.project, index, *name).changed() {
-                                self.selection = None;
-                                self.summary = None;
-                                self.report = None;
+                if !self.coordinator_view {
+                    ui.label("Changed code");
+                    egui::ComboBox::from_id_salt("project")
+                        .selected_text(PROJECTS[self.project])
+                        .show_ui(ui, |ui| {
+                            for (index, name) in PROJECTS.iter().enumerate() {
+                                if ui.selectable_value(&mut self.project, index, *name).changed() {
+                                    self.selection = None;
+                                    self.summary = None;
+                                    self.report = None;
+                                }
                             }
-                        }
-                    });
+                        });
+                }
             });
-            ui.checkbox(&mut self.allow_dirty, "Include uncommitted checkout changes (result is not reproducible)");
+            if ui.checkbox(&mut self.allow_dirty, "Include uncommitted checkout changes (result is not reproducible)").changed() {
+                self.coordinator.invalidate();
+                if self.coordinator_view { self.message.clear(); }
+            }
             });
-            ui.label(if (self.profile == 1 || self.profile == 4) && self.project == 0 {
-                "Full verification runs BIP-375/BIP-376 with Caravan, SPDK, btclib, and Interop Lab, then both MuSig2 regtest legs."
-            } else {
-                "This selection runs matching scenarios with independent validators. Use the MuSig2 baseline and all code for the full gate."
-            });
+            if !self.coordinator_view {
+                ui.label(if (self.profile == 1 || self.profile == 4) && self.project == 0 {
+                    "Full verification runs BIP-375/BIP-376 with Caravan, SPDK, btclib, and Interop Lab, then both MuSig2 regtest legs."
+                } else {
+                    "This selection runs matching scenarios with independent validators. Use the MuSig2 baseline and all code for the full gate."
+                });
+            }
             let missing_live_profile = self.profile == LIVE_PROFILE && !self.root.join("interop.yaml").is_file();
             if missing_live_profile {
                 let source = live_profile_source(&self.root);
@@ -727,6 +993,10 @@ impl eframe::App for App {
                         Err(error) => format!("Could not create live profile: {error}"),
                     };
                 }
+            }
+            if self.coordinator_view {
+                self.coordinator_ui(ui, missing_live_profile);
+                return;
             }
             ui.horizontal(|ui| {
                 let ready = self.running.is_none() && !missing_live_profile;
@@ -894,6 +1164,220 @@ mod tests {
     use std::process::Command;
     use serde_json::json;
 
+    fn coordinator_app() -> App {
+        let mut app = App::new(std::env::temp_dir());
+        app.finish(Action::CoordinatorList, 0, &json!({"cases": [
+            {"scenario": "coordinator-a", "path": "scenarios/a.yaml", "coordinator": "spdk", "extractor": "btclib", "validators": ["btclib", "caravan"]},
+            {"scenario": "coordinator-b", "path": "scenarios/b.yaml", "coordinator": "caravan", "extractor": "spdk", "validators": ["spdk", "btclib"]}
+        ]}).to_string(), "");
+        app
+    }
+
+    #[test]
+    fn coordinator_commands_use_the_selected_scenario_and_full_release_gate() {
+        for config in ["baseline/interop.yaml", "baseline-musig2/interop.yaml", "interop.yaml"] {
+            for (action, tail) in [
+                (Action::CoordinatorList, vec!["coordinator-list"]),
+                (Action::CoordinatorSetup, vec!["coordinator-setup", "scenarios/a case.yaml"]),
+                (Action::CoordinatorRun, vec!["run-coordinator", "scenarios/a case.yaml", "--progress-json", "--release"]),
+            ] {
+                let args = cli_arguments(config, "jade", true, action, Some("baseline/interop.lock"), Some("scenarios/a case.yaml"));
+                assert_eq!(&args[..5], &["-m", "bip375_interop.cli", "--config", config, "--allow-dirty"]);
+                assert_eq!(&args[5..], tail);
+                assert!(!args.contains(&"--project".into()));
+                assert!(!args.contains(&"--baseline-lock".into()));
+            }
+        }
+        let clean = cli_arguments("interop.yaml", "harness", false, Action::CoordinatorRun, None, Some("scenarios/a.yaml"));
+        assert!(!clean.contains(&"--allow-dirty".into()));
+    }
+
+    #[test]
+    fn coordinator_run_requires_setup_and_selection_changes_invalidate_it() {
+        let mut app = coordinator_app();
+        assert!(!app.coordinator.ready());
+        app.start(Action::CoordinatorRun);
+        assert!(app.running.is_none());
+        for setup in [json!({"ready": false, "problems": ["missing coordinator"]}),
+                      json!({"ready": true, "problems": ["missing extractor"]})] {
+            app.finish(Action::CoordinatorSetup, 0, &setup.to_string(), "");
+            assert!(!app.coordinator.ready());
+        }
+        app.finish(Action::CoordinatorSetup, 0, &json!({"ready": true, "problems": []}).to_string(), "");
+        assert!(app.coordinator.ready());
+        app.coordinator.select(0);
+        assert!(app.coordinator.ready());
+        app.coordinator.summary = Some(json!({"raw_tx": "old.tx"}));
+        app.coordinator.record_stage(json!({"name": "create", "status": "passed"}));
+        app.coordinator.select(1);
+        assert!(!app.coordinator.ready());
+        assert!(app.coordinator.summary.is_none());
+        assert!(app.coordinator.stages.is_empty());
+        app.finish(Action::CoordinatorSetup, 0, &json!({"ready": true, "problems": []}).to_string(), "");
+        app.select_profile(super::LIVE_PROFILE);
+        assert!(!app.coordinator.ready());
+        assert!(app.coordinator.cases.is_empty());
+        assert!(app.coordinator.selected.is_none());
+    }
+
+    #[test]
+    fn coordinator_failures_keep_stages_and_available_artifacts() {
+        let mut app = coordinator_app();
+        app.running = Some(Action::CoordinatorRun);
+        for event in [
+            json!({"event": "coordinator-stage", "stage": "create", "status": "running"}),
+            json!({"event": "coordinator-stage", "stage": "create", "status": "passed"}),
+            json!({"event": "coordinator-stage", "stage": "validators", "status": "failed", "reason": "btclib rejected PSBT"}),
+        ] {
+            app.sender.send(super::Event::Progress(event)).unwrap();
+        }
+        let summary = json!({"status": "failed", "error": "btclib rejected PSBT", "failed_stage": "validators",
+            "final_psbt": "signed.psbt", "manifest": "manifest.json", "raw_tx": "raw.tx",
+            "finalized_psbt": "finalized.psbt", "coordinator": "caravan", "extractor": "spdk",
+            "verification_scope": "interop-only", "stages": [{"name": "create", "status": "passed"}]});
+        app.sender.send(super::Event::Finished(Action::CoordinatorRun, 1, summary.to_string(), "error: release gate failed".into())).unwrap();
+        app.receive();
+        assert!(app.running.is_none());
+        assert_eq!(app.coordinator.exit_code, Some(1));
+        assert_eq!(app.coordinator.summary, Some(summary));
+        assert_eq!(app.coordinator.stages.len(), 2);
+        assert_eq!(app.coordinator.stages[0]["status"], "passed");
+        assert_eq!(app.coordinator.stages[1]["reason"], "btclib rejected PSBT");
+        assert_eq!(app.coordinator.error.as_deref(), Some("btclib rejected PSBT"));
+        assert_eq!(app.completed, 0);
+    }
+
+    #[test]
+    fn coordinator_failure_without_json_retains_streamed_stage_reason() {
+        let mut app = coordinator_app();
+        app.running = Some(Action::CoordinatorRun);
+        app.sender.send(super::Event::Progress(json!({"event": "coordinator-stage", "stage": "resolve", "status": "failed", "reason": "missing shares"}))).unwrap();
+        app.sender.send(super::Event::Finished(Action::CoordinatorRun, 2, String::new(), "error: missing shares".into())).unwrap();
+        app.receive();
+        assert_eq!(app.coordinator.exit_code, Some(2));
+        assert!(app.coordinator.summary.is_none());
+        assert_eq!(app.coordinator.stages[0]["reason"], "missing shares");
+        assert!(app.coordinator.error.as_ref().unwrap().contains("missing shares"));
+    }
+
+    #[test]
+    fn coordinator_completion_does_not_promote_scope_or_replace_regression_results() {
+        let mut app = coordinator_app();
+        let regression = json!({"counts": {"passed": 2}});
+        app.summary = Some(regression.clone());
+        let summary = json!({"verification_scope": "interop-only", "stages": []});
+        app.finish(Action::CoordinatorRun, 0, &summary.to_string(), "");
+        assert_eq!(app.coordinator.exit_code, Some(0));
+        assert_eq!(app.coordinator.summary, Some(summary));
+        assert_eq!(app.summary, Some(regression));
+        assert!(app.coordinator.error.is_none());
+    }
+
+    #[test]
+    fn unavailable_coordinator_bridge_and_empty_catalog_leave_run_disabled() {
+        let mut app = App::new(std::env::temp_dir());
+        app.finish(Action::CoordinatorList, 2, "", "error: invalid choice: coordinator-list");
+        assert!(!app.coordinator.ready());
+        assert!(app.coordinator.error.as_ref().unwrap().contains("invalid choice"));
+        app.coordinator = super::CoordinatorWorkflow::default();
+        app.finish(Action::CoordinatorList, 0, r#"{"cases": []}"#, "");
+        assert!(app.coordinator.selected.is_none());
+        assert!(!app.coordinator.ready());
+    }
+
+    #[test]
+    fn unsuccessful_setup_preserves_problems_and_cannot_enable_run() {
+        let mut app = coordinator_app();
+        app.finish(Action::CoordinatorSetup, 1, &json!({"ready": false,
+            "problems": ["missing spdk-coordinator"], "coordinator": "spdk", "extractor": "btclib"}).to_string(), "");
+        assert!(!app.coordinator.ready());
+        assert_eq!(app.coordinator.setup.as_ref().unwrap()["problems"][0], "missing spdk-coordinator");
+        assert_eq!(app.coordinator.setup.as_ref().unwrap()["ready"], false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn coordinator_bridge_streams_events_and_retains_nonzero_json_response() {
+        use std::os::unix::fs::PermissionsExt;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("bip375-coordinator-bridge-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(root.join(".venv/bin")).unwrap();
+        let python = root.join(".venv/bin/python");
+        std::fs::write(&python, r#"#!/bin/sh
+printf '%s\n' '{"event":"coordinator-stage","stage":"resolve","status":"failed","reason":"missing shares"}' >&2
+printf '%s\n' 'error: missing shares' >&2
+printf '%s\n' '{"manifest":"failed-manifest.json","verification_scope":"interop-only","stages":[{"name":"resolve","status":"failed","reason":"missing shares"}]}'
+exit 1
+"#).unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut app = App::new(root.clone());
+        app.running = Some(Action::CoordinatorRun);
+        let (code, stdout, stderr) = super::run_cli(&root, "interop.yaml", "harness", false,
+            Action::CoordinatorRun, None, Some("scenarios/a.yaml"), app.sender.clone()).unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(stderr.trim(), "error: missing shares");
+        app.sender.send(super::Event::Finished(Action::CoordinatorRun, code, stdout, stderr)).unwrap();
+        app.receive();
+        assert_eq!(app.coordinator.stages[0]["reason"], "missing shares");
+        assert_eq!(app.coordinator.summary.as_ref().unwrap()["manifest"], "failed-manifest.json");
+        assert_eq!(app.coordinator.exit_code, Some(1));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn coordinator_view_renders_scope_failure_and_artifacts_at_desktop_widths() {
+        fn text(shape: &eframe::egui::epaint::Shape, texts: &mut Vec<String>) {
+            match shape {
+                eframe::egui::epaint::Shape::Text(item) => texts.push(item.galley.text().to_owned()),
+                eframe::egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes { text(shape, texts); }
+                }
+                _ => {}
+            }
+        }
+        let mut app = coordinator_app();
+        app.finish(Action::CoordinatorRun, 1, &json!({"status": "failed", "error": "validator rejected PSBT",
+            "failed_stage": "validators", "verification_scope": "interop-only",
+            "coordinator": "caravan", "extractor": "spdk", "final_psbt": "signed.psbt", "finalized_psbt": "finalized.psbt",
+            "raw_tx": "raw.tx", "manifest": "manifest.json", "independent_check": "ran", "interop_lab_check": "failed",
+            "stages": [{"name": "validators", "status": "failed", "reason": "validator rejected PSBT"}]}).to_string(), "error: validator rejected PSBT");
+        for width in [640.0, 900.0] {
+            let context = eframe::egui::Context::default();
+            let input = eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(width, 1100.0))),
+                ..Default::default()
+            };
+            let mut right_edge = 0.0;
+            let mut output = context.run_ui(input, |root_ui| {
+                eframe::egui::CentralPanel::default().show(root_ui, |ui| {
+                    app.coordinator_ui(ui, false);
+                    right_edge = ui.min_rect().right();
+                });
+            });
+            let mut texts = Vec::new();
+            for shape in &output.shapes { text(&shape.shape, &mut texts); }
+            assert!(texts.iter().any(|text| text == "Evidence scope: interop-only"));
+            assert!(texts.iter().any(|text| text == "Execution: failed"));
+            assert!(texts.iter().any(|text| text == "Failed stage: validators"));
+            assert!(texts.iter().any(|text| text == "Raw transaction"));
+            assert!(texts.iter().any(|text| text == "validator rejected PSBT"));
+            assert!(right_edge <= width, "Coordinator view overflows at {width}: {right_edge}");
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn completed_roundtrip_without_release_evidence_keeps_its_execution_status() {
+        let mut app = coordinator_app();
+        let summary = json!({"status": "completed", "verification_scope": "not-evidence",
+            "interop_lab_check": "not-run", "manifest": "manifest.json", "raw_tx": "raw.tx", "stages": []});
+        app.finish(Action::CoordinatorRun, 1, &summary.to_string(), "");
+        assert_eq!(app.coordinator.summary, Some(summary));
+        assert_eq!(app.coordinator.exit_code, Some(1));
+        assert!(app.coordinator.error.is_none());
+        assert!(app.message.contains("Roundtrip completed"));
+    }
+
     #[test]
     fn run_and_comparison_default_to_the_bip375_baseline() {
         let app = App::new(std::env::temp_dir());
@@ -924,17 +1408,17 @@ mod tests {
     #[test]
     fn audit_baseline_does_not_switch_the_run_profile_or_gate() {
         for (_, lock) in COMPARISON_BASELINES {
-            let compare = cli_arguments("interop.yaml", "jade", false, Action::Compare, Some(lock));
+            let compare = cli_arguments("interop.yaml", "jade", false, Action::Compare, Some(lock), None);
             assert_eq!(&compare[4..], &["compare", "--baseline-lock", lock]);
             for action in [Action::Preview, Action::Check] {
-                let args = cli_arguments("interop.yaml", "jade", true, action, Some(lock));
+                let args = cli_arguments("interop.yaml", "jade", true, action, Some(lock), None);
                 assert_eq!(&args[..5], &["-m", "bip375_interop.cli", "--config", "interop.yaml", "--allow-dirty"]);
                 assert!(args.contains(&"--exhaustive".to_string()));
                 assert!(!args.contains(&"--release".to_string()));
                 assert_eq!(&args[args.len()-2..], &["--baseline-lock", lock]);
             }
         }
-        let baseline = cli_arguments("baseline-musig2/interop.yaml", "harness", false, Action::Check, None);
+        let baseline = cli_arguments("baseline-musig2/interop.yaml", "harness", false, Action::Check, None, None);
         assert!(baseline.contains(&"--release".to_string()));
         assert!(!baseline.contains(&"--baseline-lock".to_string()));
     }
