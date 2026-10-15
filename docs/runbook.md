@@ -1081,197 +1081,80 @@ Change a pin and its expectations in the same commit.
 
 ## Coordinators (SPDK, btclib, Caravan, Sparrow)
 
-Plan: `docs/wallet-coordinator-plan.md`. A coordinator creates the unsigned PSBT
-and, after hardware shares exist, derives the silent-payment scripts. It is not a
-signer and it is not the independent validator of the same name. `spdk-cli` stays
-the independent extractor. None of the four planned scenario files exist, and
-`bip375-interop` has no coordinator subcommand, so **Verify now** cannot run them.
-The checks below are what was actually exercised on 2026-10-10.
+Plan and acceptance status: `docs/wallet-coordinator-plan.md`. The coordinator
+workflow creates an unsigned PSBT through the selected library, binds declared
+intent before starting firmware, runs contribution/signing rounds, confirms
+resolution through the library, and independently finalizes/extracts the signed
+transaction. SPDK/btclib also extract natively and must match the independent raw
+transaction byte for byte. Caravan/Sparrow delegate finalization.
 
-### What is not wired
-
-- No `CoordinatorAdapter` protocol in `adapters/base.py`. The three adapters take
-  a JSON manifest path, not a `Scenario`. The plan's `plan_create(scenario)` is
-  not implemented. `cli.py` never calls create, resolve, or finalize, and
-  `verification.bind_intent` never sees coordinator bytes.
-- Preflight does not look for a coordinator binary, venv, or dist. **Check setup**
-  cannot fail a coordinator case before **Verify now**, because there is no such case.
-- A coordinator run cannot yet exclude itself as release evidence, because there
-  is no run. Do not point `validators: [spdk]` at an SPDK-coordinated PSBT and
-  call that independent.
-- Planned scenarios, all absent from `scenarios/` and from the quick reference
-  above: `bip375-spdk-coord-coldcard-single.yaml`,
-  `bip375-btclib-coord-jade-single.yaml`,
-  `bip375-caravan-coord-coldcard-jade.yaml`,
-  `bip375-sparrow-coord-coldcard-single.yaml`.
-- No `sparrow-coordinator/` and no Sparrow fixture. M4 has not started.
-
-### M1 SPDK: component only, not a scenario
-
-`spdk-coordinator/` at the repo root. `build.py` is the one place a coordinator
-build is scheduled: `build spdk` runs `SpdkAdapter.plan_build()` and
-`SpdkCoordinatorAdapter.plan_build()`. Same `CARGO_TARGET_DIR` rule as `spdk-cli`
-(`$CARGO_TARGET_DIR/release/spdk-coordinator`, else
-`spdk-coordinator/target/release/`).
+Start from a fetched, built baseline profile as described above. From the repo
+root with the harness virtualenv active:
 
 ```bash
-cargo test --release --manifest-path spdk-coordinator/Cargo.toml
-python -m pytest -q tests/test_spdk_coordinator.py
+python -m bip375_interop.cli --config baseline/interop.yaml coordinator-list
+python -m bip375_interop.cli --config baseline/interop.yaml coordinator-setup \
+  scenarios/bip375-spdk-coord-coldcard-single.yaml
+python -m bip375_interop.cli --config baseline/interop.yaml run-coordinator \
+  scenarios/bip375-spdk-coord-coldcard-single.yaml --progress-json --release
 ```
 
-Both passed on 2026-10-10 (the crate test is `test_coordinator_lifecycle`). It
-covers create, reject resolve with no share, a rust-psbt global share, resolve,
-sign with the spend key, finalize, and a non-empty raw tx. That signer is not
-Coldcard. The pytest covers create plus the missing-share rejection through
-`SpdkCoordinatorAdapter`. Neither is the required end-to-end flow: `bind_intent`,
-Coldcard, independent validators, and scenario orchestration.
+Repeat setup and run for each case:
 
-Create probe (regtest, one declared UTXO, one SP recipient, binary from
-`$CARGO_TARGET_DIR`): two outputs, both `PSBT_OUT_SP_V0_INFO` (`0x09`), empty
-scripts, no global `PSBT_GLOBAL_SP_ECDH_SHARE` (`0x07`), no per-input `0x1d`.
-Spend key is `SpendKey::Public`, so this create did not synthesize a local
-share. Resolve without shares failed inside `commit_sp_outputs`. The binary
-does not itself assert `0x1d`/`0x07` before that call.
+| Scenario filename | Coordinator | Firmware signers | Independent extractor | Independent validators |
+|---|---|---|---|---|
+| `bip375-spdk-coord-coldcard-single.yaml` | SPDK | Coldcard | btclib | btclib, Caravan |
+| `bip375-btclib-coord-jade-single.yaml` | btclib | Jade | SPDK | SPDK, Caravan |
+| `bip375-caravan-coord-coldcard-jade.yaml` | Caravan | Coldcard, Jade | SPDK | SPDK, btclib |
+| `bip375-sparrow-coord-coldcard-single.yaml` | Sparrow | Coldcard | SPDK | SPDK, btclib |
 
-Lifecycle deviation, not a recorded protocol failure: that create wrote
-`PSBT_GLOBAL_TX_MODIFIABLE` (`0x06`) as `00` while the scripts were still
-empty. The plan names field `0x06` on the created PSBT and says resolve clears
-modifiable flags. btclib and Caravan wrote `0x03` on their creates. This
-repo's completion check allows flags to be cleared before the final PSBT
-(`verification._check_tx_modifiable`). Caravan's constructor accepted the SPDK
-bytes (`caravan_validate.cjs` returned `ok`). Hardware acceptance of `0x06 = 00`
-on an unresolved PSBT was not run. Not `evidence`: no scenario, no
-`bind_intent`, no independent btclib / Caravan / Interop Lab gate.
+Build missing prerequisites with `python -m bip375_interop.cli --config
+baseline/interop.yaml build NAME`, where `NAME` is the checkout reported by
+setup. Sparrow's helper build uses the pinned Drongo/Lark submodules and the
+configured JDK. SPDK helper binaries respect `CARGO_TARGET_DIR`.
 
-### M2 btclib: library lifecycle works, not a Jade scenario
+The GUI provides the same lifecycle under **Coordinator roundtrip**: load cases,
+select a case/profile, **Check coordinator setup**, then **Run full roundtrip**. It displays the
+library, independent extractor, validators, stage progress, actual evidence
+scope, and artifact links. Changes to profile, case, or dirty mode require setup
+again. See `docs/gui_runbook.md`.
 
-`src/bip375_interop/btclib_coordinator.py`, run by the btclib checkout venv.
-`build btclib` runs `BtclibAdapter.plan_build()` only. That installs the venv
-the coordinator uses. `BtclibCoordinatorAdapter.plan_build()` is not scheduled.
-The real test looks at `BTCLIB_CHECKOUT` or `~/work/interop/baseline/btclib-wallet`,
-not necessarily the `btclib` path in `interop.yaml`.
+Stage events are JSON on stderr; the final summary is JSON on stdout. A failed
+stage returns nonzero and retains diagnostics and a manifest. Already produced
+PSBT/transaction links remain available if a later validation stage fails.
+A completed lifecycle without release evidence can return `status: completed`
+and a nonzero release exit code; inspect `verification_scope` and `reason`.
 
-```bash
-python -m pytest -q tests/test_btclib_coordinator.py
-```
+Each artifact directory contains:
 
-Passed, including the real path: `build_psbt` then `to_v2`, one unresolved SP
-output, resolve without shares fails the explicit share check, `set_global_share`
-+ `set_output_scripts` writes a 34-byte script and clears `0x06`,
-`finalize` / `extract_tx` emits a version-2 transaction, and `spdk-cli` accepted
-that final PSBT. The signer in that test is btclib's `SoftwareSigner` on
-`test-a`, not Jade. Create sets `INPUTS_MODIFIABLE | OUTPUTS_MODIFIABLE`. No
-`bip375-btclib-coord-jade-single.yaml`, so this is not `evidence`.
+- `coordinator.json`, the library manifest derived from the scenario's public
+  deterministic test-wallet metadata; it contains no signer seed or spend key.
+- `created.psbt`, round snapshots, `signed.psbt`, `resolved.psbt`, and `final.psbt`.
+  Exact display-order prevouts, amounts, scripts, recipients, origins, sighash, and
+  sequence are checked before signer handoff. Initial signatures/witnesses/shares
+  are forbidden. Coordinator resolution cannot replace firmware evidence.
+- `extraction/finalized.psbt` and `extraction/extracted.tx`, produced and verified
+  by a separate SPDK or btclib extractor. `coordinator.tx` exists when the selected
+  library also finalizes natively.
+- Validator logs and `manifest.json`, recording stage status, checkout revisions,
+  coordinator/extractor roles, extraction completion, validators, and evidence
+  scope. Imported PSBT runs preserve provenance and remain `interop-only`.
 
-### M3 Caravan: create and coverage gate only
+Independent signing-stage validators and Interop Lab consume root PSBT snapshots
+through `final.psbt`. Finalized artifacts are kept under `extraction/` and checked
+by the independent extractor, because the pinned Caravan parser rejects the
+post-finalization form after metadata pruning. Caravan validation alone does not
+verify extracted witnesses.
 
-`src/bip375_interop/caravan_coordinator.cjs` against
-`<caravan>/packages/caravan-psbt/dist/index.js`. `build caravan` runs
-`CaravanAdapter.plan_build()` only (`npm install` and the `@caravan/psbt`
-turbo build). `CaravanCoordinatorAdapter.plan_build()` is the same two steps
-and is not scheduled. `CaravanCoordinatorAdapter` is not exported from
-`adapters/__init__.py`. `plan_finalize` returns `None` (input finalization
-stays delegated; Caravan's `isReadyForInputFinalizer` is still unimplemented).
-
-```bash
-python -m pytest -q tests/test_caravan_coordinator.py
-```
-
-Passed, and it was not among the skips in the full suite below. Create probe:
-one input, one SP output, empty script, `0x06 = 03`, derivation path kept as a
-string. Resolve without shares fails `hasCompleteECDHCoverage`. No test adds a
-real share and calls `computeSilentPaymentOutputScripts`, and nothing delegates
-finalize to `spdk-cli` or `btclib_validate.py`. Caravan's constructor accepts
-its own created PSBT. Happy-path resolve is unverified. Not `evidence`.
-
-### M4 Sparrow: not started
-
-No fixture provenance, no scenario, no Drongo runner. Phase 1 would be
-`interop-only` even after a GUI export exists. Phase 2 stays blocked until a
-Sparrow/Drongo checkout is pinned and its public APIs are checked.
-
-### How to exercise the libraries
-
-Secrets stay in the JSON file. Argv is only paths. Do not pass `scan_sk_hex` on
-the command line.
-
-```bash
-# SPDK. Manifest needs network, scan_sk_hex, spend_pubkey_hex, inputs, recipients.
-"$CARGO_TARGET_DIR/release/spdk-coordinator" create manifest.json created.psbt
-"$CARGO_TARGET_DIR/release/spdk-coordinator" resolve manifest.json signed.psbt resolved.psbt
-"$CARGO_TARGET_DIR/release/spdk-coordinator" finalize manifest.json signed.psbt extracted.tx
-
-# btclib, same venv as the validator.
-"<btclib checkout>/.venv/bin/python" -I src/bip375_interop/btclib_coordinator.py \
-  create manifest.json created.psbt
-"<btclib checkout>/.venv/bin/python" -I src/bip375_interop/btclib_coordinator.py \
-  resolve config.json signed.psbt resolved.psbt
-"<btclib checkout>/.venv/bin/python" -I src/bip375_interop/btclib_coordinator.py \
-  finalize config.json signed.psbt extracted.tx
-
-# Caravan. No finalize command.
-node src/bip375_interop/caravan_coordinator.cjs \
-  "<caravan checkout>/packages/caravan-psbt/dist/index.js" \
-  create manifest.json created.psbt
-node src/bip375_interop/caravan_coordinator.cjs \
-  "<caravan checkout>/packages/caravan-psbt/dist/index.js" \
-  resolve config.json signed.psbt resolved.psbt
-```
-
-Manifest shapes are not one schema. SPDK's create code parses display txids
-(`Txid::from_str`) and takes optional `tweak_hex` plus either an `sp1...`
-address or scan/spend pubkeys. btclib's create code passes `bytes.fromhex` of
-the txid through with no reverse, and wants `bip32_derivations[].path` as an
-integer list. Caravan's create code reverses the txid hex and wants `path` as
-a string such as `m/84'/0'/0'/0/0`. Those reads were not round-tripped with a
-non-palindromic txid, so treat the byte-order difference as an unverified risk,
-not a confirmed defect.
-
-### GUI changes required
-
-`gui/src/main.rs` only fronts `doctor`, `fetch`, `check`, `compare`, and `pin`.
-`PROJECTS` is `harness`, `coldcard`, `jade`, `seedsigner`, `bitsaga-seedsigner`,
-`caravan`, `spdk`, `btclib`. Do not add `spdk-coordinator`, `btclib-coordinator`,
-or `caravan-coordinator` to that list: those three names already mean the
-independent validators, and a coordinated run must not cite itself.
-
-Before any button:
-
-1. A CLI command that runs create, `bind_intent`, the named signer workers, the
-   share precondition, resolve, then an independent extractor. The GUI should
-   call that, not shell out to the three binaries itself.
-2. Progress stages past the case counter: create, intent binding, sign, share
-   precondition, resolve, finalize or delegated extract, validators. Name which
-   extractor ran. A Caravan-coordinated run shows `spdk-cli` or btclib, not
-   Caravan.
-3. A scope chip on the report. `evidence` only after that full gate. Sparrow
-   phase 1 stays `interop-only` even if signing completes. A completed signer
-   round is not release evidence.
-4. Validator selection that drops the coordinating implementation. An
-   SPDK-coordinated run offers btclib, Caravan, and Interop Lab, not `spdk-cli`.
-5. Coordinator-aware setup, not a new project label. Preflight and **Check
-   setup** must report a missing `spdk-coordinator` binary, btclib venv, or
-   Caravan dist before **Verify now**. Today they do not. `build spdk` is the
-   only coordinator build `build.py` schedules. A missing coordinator
-   prerequisite should block the case the way a missing `spdk-cli` blocks a
-   validator case. The report must show role (coordinator vs validator), which
-   scenario ran, which extractor ran, and `evidence` or `interop-only`.
-6. No scan-key text field. The manifest path is enough. Do not put
-   `scan_sk_hex` in a process argument the log pane can echo.
-7. Sparrow phase 1, when a fixture exists: import a PSBT plus provenance
-   (Sparrow version/commit, prevouts, amounts, `sp1...`, raw
-   `PSBT_OUT_SP_V0_INFO`). No headless-runner controls until a Drongo checkout
-   is pinned.
-8. Do not enable **Verify now** for these flows until the CLI path above
-   exists. `0x06 = 00` on an unresolved SPDK create is a lifecycle deviation
-   whose hardware acceptance is unverified. It is not, by itself, a reason to
-   paint a completed signer round as `evidence`.
-
-Full harness suite the same day, venv active, from the repo root:
-`python -m pytest -q tests` -- 391 passed, 7 skipped. Skips were
-`test_btclib_validator` (no `BTCLIB_CHECKOUT`), `test_caravan_validator` (no
-`CARAVAN_CHECKOUT`), `test_spdk_validator` (no `SPDK_CHECKOUT`), and two
-`test_treasury` TOML checks. The three coordinator modules were not skipped.
+All four planned cases completed against pinned firmware emulators on 2026-10-14,
+including independent extraction and the validators in the table. The release
+attempt reached Interop Lab but Docker failed to create its container temporary
+directory with `input/output error`. These runs retain `not-evidence` scope.
+After restoring Docker storage, rerun all four with `--release`; require
+`verification_scope: evidence`, successful required independent validators, and
+Interop Lab coverage of every snapshot before claiming release acceptance.
+Omitting `--release` exercises the lifecycle without Interop Lab and cannot
+produce release evidence.
 
 ## Known gotchas
 
