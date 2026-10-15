@@ -8,8 +8,8 @@
 #   unclassified         outcome not yet triaged; resolve on the stable-pin baseline run
 # Seeded from the 2026-09-18 full run and docs/runbook.md. Tied to both baseline locks.
 lock_sha256:
-  baseline: sha256:90df3371c574d45fe8b51075475ae8c94e38b3ded976e2edfac4708ed29c71b4
-  baseline-musig2: sha256:14dc7fe21d6c74c585f427b6c60d18c1c9b9e9a45c55ef69a7bc956de3668fc8
+  baseline: sha256:f58d0389c2eb54e3ffd7a55d5ced6bc30350e59a489a0bb5cbbdc158974454cd
+  baseline-musig2: sha256:8fa57bce9f0de80f0f7259ecbf64488e05e07a9b9da5a8c117806c34dd9b0533
 interop_lab_allowed_findings:
   - bundled-js-rejects-unresolved
   - libwally-rejects-unresolved
