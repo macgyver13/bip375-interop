@@ -37,6 +37,9 @@ embit: https://github.com/macgyver13/embit.git
 btclib: https://github.com/btclib-org/btclib-wallet.git
 sparrow:
   url: https://github.com/sparrowwallet/sparrow.git
+  urls:
+    drongo: https://github.com/sparrowwallet/drongo.git
+    lark: https://github.com/sparrowwallet/lark.git
   submodules:
     - drongo
     - lark

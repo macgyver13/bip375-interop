@@ -70,6 +70,41 @@ public class Main {
         }
     }
 
+    private static KeyDerivation keyDerivation(JsonObject derivation) {
+        String fingerprint = derivation.has("master_fingerprint_hex")
+                ? derivation.get("master_fingerprint_hex").getAsString() : "00000000";
+        String path = "m";
+        if(derivation.has("path")) {
+            JsonElement value = derivation.get("path");
+            if(value.isJsonArray()) {
+                StringBuilder builder = new StringBuilder("m");
+                for(JsonElement element : value.getAsJsonArray()) {
+                    long index = element.getAsLong();
+                    if(index < 0 || index > 0xFFFFFFFFL) {
+                        throw new IllegalArgumentException("Derivation path index must be a uint32");
+                    }
+                    boolean hardened = index >= 0x80000000L;
+                    builder.append("/").append(hardened ? index - 0x80000000L : index);
+                    if(hardened) {
+                        builder.append("'");
+                    }
+                }
+                path = builder.toString();
+            } else {
+                path = value.getAsString();
+            }
+        }
+        return new KeyDerivation(fingerprint, path);
+    }
+
+    private static ECKey publicKey(String hex) {
+        byte[] bytes = Utils.hexToBytes(hex);
+        if(bytes.length == 32) {
+            bytes = Utils.concat(new byte[]{0x02}, bytes);
+        }
+        return ECKey.fromPublicOnly(bytes);
+    }
+
     private static void create(String manifestPath, String outPath) throws Exception {
         JsonObject manifest = new Gson().fromJson(new FileReader(manifestPath), JsonObject.class);
 
@@ -97,7 +132,9 @@ public class Main {
             for(JsonElement elem : recipients) {
                 JsonObject rec = elem.getAsJsonObject();
                 long amount = rec.get("amount_sat").getAsLong();
-                tx.addOutput(amount, new Script(new byte[0]));
+                byte[] outputScript = rec.has("script_pubkey_hex")
+                        ? Utils.hexToBytes(rec.get("script_pubkey_hex").getAsString()) : new byte[0];
+                tx.addOutput(amount, new Script(outputScript));
             }
         }
 
@@ -127,31 +164,20 @@ public class Main {
                 }
 
                 if(inp.has("taproot_internal_key_hex")) {
-                    byte[] internalKeyBytes = Utils.hexToBytes(inp.get("taproot_internal_key_hex").getAsString());
-                    psbtIn.setTapInternalKey(ECKey.fromPublicOnly(internalKeyBytes));
+                    psbtIn.setTapInternalKey(publicKey(inp.get("taproot_internal_key_hex").getAsString()));
                 }
 
                 if(inp.has("bip32_derivations")) {
                     for(JsonElement derElem : inp.getAsJsonArray("bip32_derivations")) {
                         JsonObject der = derElem.getAsJsonObject();
-                        byte[] pubkeyBytes = Utils.hexToBytes(der.get("pubkey_hex").getAsString());
-                        String mfp = der.has("master_fingerprint_hex") ? der.get("master_fingerprint_hex").getAsString() : "00000000";
-                        String pathStr = "m";
-                        if(der.has("path")) {
-                            if(der.get("path").isJsonArray()) {
-                                JsonArray arr = der.getAsJsonArray("path");
-                                if(arr.size() > 0) {
-                                    StringBuilder sb = new StringBuilder("m");
-                                    for(JsonElement n : arr) {
-                                        sb.append("/").append(n.getAsString());
-                                    }
-                                    pathStr = sb.toString();
-                                }
-                            } else {
-                                pathStr = der.get("path").getAsString();
-                            }
-                        }
-                        psbtIn.getDerivedPublicKeys().put(ECKey.fromPublicOnly(pubkeyBytes), new KeyDerivation(mfp, pathStr));
+                        psbtIn.getDerivedPublicKeys().put(publicKey(der.get("pubkey_hex").getAsString()), keyDerivation(der));
+                    }
+                }
+                if(inp.has("taproot_bip32_derivations")) {
+                    for(JsonElement derElem : inp.getAsJsonArray("taproot_bip32_derivations")) {
+                        JsonObject der = derElem.getAsJsonObject();
+                        psbtIn.getTapDerivedPublicKeys().put(publicKey(der.get("pubkey_hex").getAsString()),
+                                Map.of(keyDerivation(der), Collections.emptyList()));
                     }
                 }
             }
@@ -163,11 +189,14 @@ public class Main {
                 JsonObject rec = elem.getAsJsonObject();
                 PSBTOutput psbtOut = psbt.getPsbtOutputs().get(outIdx++);
 
-                byte[] scanBytes = Utils.hexToBytes(rec.get("scan_pubkey_hex").getAsString());
-                byte[] spendBytes = Utils.hexToBytes(rec.get("spend_pubkey_hex").getAsString());
-
-                psbtOut.setSilentPaymentAddress(new SilentPaymentAddress(ECKey.fromPublicOnly(scanBytes), ECKey.fromPublicOnly(spendBytes)));
-                psbtOut.setScript(null);
+                if(rec.has("script_pubkey_hex")) {
+                    psbtOut.setScript(new Script(Utils.hexToBytes(rec.get("script_pubkey_hex").getAsString())));
+                } else {
+                    ECKey scanKey = publicKey(rec.get("scan_pubkey_hex").getAsString());
+                    ECKey spendKey = publicKey(rec.get("spend_pubkey_hex").getAsString());
+                    psbtOut.setSilentPaymentAddress(new SilentPaymentAddress(scanKey, spendKey));
+                    psbtOut.setScript(null);
+                }
             }
         }
 
@@ -315,7 +344,11 @@ public class Main {
         for(PSBTOutput out : psbt.getPsbtOutputs()) {
             if(out.getSilentPaymentAddress() != null) {
                 SilentPayment sp = silentPaymentsList.get(spIdx++);
-                out.setScript(sp.getAddress().getOutputScript());
+                Script expectedScript = sp.getAddress().getOutputScript();
+                if(out.getScript() != null && !Arrays.equals(out.getScript().getProgram(), expectedScript.getProgram())) {
+                    throw new IllegalStateException("Resolved SP output does not match hardware ECDH shares");
+                }
+                out.setScript(expectedScript);
             }
         }
 

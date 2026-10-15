@@ -18,6 +18,7 @@ application {
 }
 
 tasks.named('jar', Jar) {
+    dependsOn configurations.runtimeClasspath
     manifest {
         attributes 'Main-Class': 'com.sparrowwallet.coordinator.Main'
     }

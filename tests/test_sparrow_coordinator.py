@@ -301,3 +301,17 @@ open('{tx_extracted}', 'wb').write(tx_bytes)
         assert spdk_res.returncode == 0
         line = json.loads(spdk_res.stdout.strip())
         assert line["ok"], f"SPDK rejected sparrow-coordinated final PSBT: {line['error']}"
+
+
+@pytest.mark.parametrize("input_type", ["p2wpkh", "p2tr"])
+@pytest.mark.parametrize("root_path", [False, True])
+def test_declared_wallet_lifecycle(tmp_path: Path, input_type: str, root_path: bool):
+    from test_spdk_coordinator import assert_wallet_lifecycle
+
+    if not sparrow_coordinator_jar().is_file():
+        pytest.skip("sparrow-coordinator not built")
+    checkout = _get_sparrow_checkout()
+    if checkout is None:
+        pytest.skip("Sparrow checkout unavailable")
+    adapter = SparrowCoordinatorAdapter(checkout)
+    assert_wallet_lifecycle(adapter, tmp_path, input_type, root_path)
