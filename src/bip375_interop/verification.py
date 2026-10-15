@@ -548,7 +548,7 @@ def _verify_scenario_intent(scenario: Scenario, parsed: PsbtV2) -> None:
         if "txid" in item:
             expected_txid = bytes.fromhex(item["txid"])
             actual_txid = parsed.inputs[index].get(b"\x0e")
-            if actual_txid != expected_txid and actual_txid != expected_txid[::-1]:
+            if actual_txid != expected_txid[::-1]:
                 raise VerificationError(
                     f"input {index} previous txid does not match scenario"
                 )
@@ -638,7 +638,7 @@ def bind_intent(scenario: Scenario, psbt: bytes | PsbtV2) -> None:
         if "txid" in item:
             expected_txid = bytes.fromhex(item["txid"])
             actual_txid = inp.get(b"\x0e")
-            if actual_txid != expected_txid and actual_txid != expected_txid[::-1]:
+            if actual_txid != expected_txid[::-1]:
                 raise VerificationError(
                     f"input {index} previous txid does not match scenario"
                 )
@@ -652,6 +652,10 @@ def bind_intent(scenario: Scenario, psbt: bytes | PsbtV2) -> None:
                 )
 
         for entry in inp.entries:
+            if entry.key_type in {0x07, 0x08, 0x14}:
+                raise VerificationError(
+                    f"initial PSBT input {index} contains a premature final witness, scriptSig, or tap script signature"
+                )
             if entry.key_type == 0x02:
                 raise VerificationError(
                     f"initial PSBT input {index} contains premature partial signature"

@@ -905,7 +905,7 @@ def test_bind_intent_validates_txid_and_vout_when_declared():
     scenario = _single_owner_scenario()
     raw = build_bip375_fixture(scenario)
     parsed = parse_psbt(raw)
-    txid_hex = parsed.inputs[0].get(b"\x0e").hex()
+    txid_hex = parsed.inputs[0].get(b"\x0e")[::-1].hex()
     vout = int.from_bytes(parsed.inputs[0].get(b"\x0f"), "little")
 
     matching_scenario = Scenario.from_dict({
@@ -1103,3 +1103,33 @@ def test_scenario_provenance_parsing():
 
     default = _single_owner_scenario()
     assert default.provenance == {}
+
+
+@pytest.mark.parametrize("key", [b"\x07", b"\x08", b"\x14" + b"\x01" * 64])
+def test_bind_intent_rejects_premature_finalization(key):
+    from bip375_interop.verification import bind_intent
+
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    inp = PsbtMap(parsed.inputs[0].entries + (PsbtEntry(key, b"\x01\x01\x00"),))
+    with pytest.raises(VerificationError, match="premature final witness"):
+        bind_intent(scenario, PsbtV2(parsed.globals, (inp, *parsed.inputs[1:]), parsed.outputs).serialize())
+
+
+def test_bind_intent_requires_exact_display_txid():
+    from dataclasses import replace
+    from bip375_interop.verification import bind_intent
+
+    scenario = _single_owner_scenario()
+    parsed = parse_psbt(build_bip375_fixture(scenario))
+    display_txid = bytes(range(32))
+    scenario = replace(scenario, inputs=({**scenario.inputs[0], "txid": display_txid.hex()}, *scenario.inputs[1:]))
+    def with_txid(raw_txid):
+        inp = PsbtMap(tuple(
+            PsbtEntry(entry.key, raw_txid) if entry.key == b"\x0e" else entry
+            for entry in parsed.inputs[0].entries
+        ))
+        return PsbtV2(parsed.globals, (inp, *parsed.inputs[1:]), parsed.outputs).serialize()
+    bind_intent(scenario, with_txid(display_txid[::-1]))
+    with pytest.raises(VerificationError, match="previous txid"):
+        bind_intent(scenario, with_txid(display_txid))
