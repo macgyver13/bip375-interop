@@ -20,6 +20,7 @@
 //! final witness either way, so this doesn't weaken the check.
 //!
 //! usage: spdk-cli <psbt>...
+//!        spdk-cli --finalized-psbt OUT --raw-tx OUT IN.psbt
 //! Prints one JSON line per file: {"file", "ok", "error"}.
 
 use std::fs;
@@ -28,7 +29,7 @@ use psbt::extractor::SpExtractorExt;
 use psbt_v2::{Extractor, Finalizer, Psbt};
 use secp256k1::Secp256k1;
 
-fn validate_one(path: &str) -> Result<(), String> {
+fn process_one(path: &str, outputs: Option<(&str, &str)>) -> Result<(), String> {
     // Output derivation multiplies points, so this context also signs.
     let secp = Secp256k1::new();
     let bytes = fs::read(path).map_err(|err| format!("read: {err}"))?;
@@ -41,15 +42,22 @@ fn validate_one(path: &str) -> Result<(), String> {
     finalized
         .interpreter_check(&secp)
         .map_err(|err| format!("interpreter_check: {err}"))?;
-    if musig2 {
+    let finalized_bytes = finalized.serialize();
+    let tx = if musig2 {
         Extractor::new(finalized)
             .map_err(|err| format!("extract_tx: {err}"))?
             .extract_tx()
-            .map_err(|err| format!("extract_tx: {err}"))?;
+            .map_err(|err| format!("extract_tx: {err}"))?
     } else {
         finalized
             .extract_tx(&secp)
-            .map_err(|err| format!("extract_tx: {err}"))?;
+            .map_err(|err| format!("extract_tx: {err}"))?
+    };
+    if let Some((finalized_path, tx_path)) = outputs {
+        let tx_bytes = psbt_v2::bitcoin::consensus::serialize(&tx);
+        fs::write(finalized_path, finalized_bytes)
+            .map_err(|err| format!("write finalized PSBT: {err}"))?;
+        fs::write(tx_path, tx_bytes).map_err(|err| format!("write raw transaction: {err}"))?;
     }
     Ok(())
 }
@@ -67,8 +75,36 @@ fn main() {
     // contract: a rejected PSBT is reported through the "ok" field, not the
     // process exit code, so callers can distinguish "the validator crashed"
     // from "the validator ran and rejected a PSBT".
-    for path in std::env::args().skip(1) {
-        let error = validate_one(&path).err();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--finalized-psbt" | "--raw-tx")
+    ) {
+        let (path, finalized_path, tx_path) = match args.as_slice() {
+            [first, finalized, second, tx, path]
+                if first == "--finalized-psbt" && second == "--raw-tx" =>
+            {
+                (path, finalized, tx)
+            }
+            [first, tx, second, finalized, path]
+                if first == "--raw-tx" && second == "--finalized-psbt" =>
+            {
+                (path, finalized, tx)
+            }
+            _ => {
+                eprintln!("usage: spdk-cli --finalized-psbt OUT --raw-tx OUT IN.psbt");
+                std::process::exit(2);
+            }
+        };
+        let error = process_one(path, Some((finalized_path, tx_path))).err();
+        println!(
+            "{}",
+            serde_json::json!({"file": path, "ok": error.is_none(), "error": error})
+        );
+        return;
+    }
+    for path in args {
+        let error = process_one(&path, None).err();
         println!(
             "{}",
             serde_json::json!({"file": path, "ok": error.is_none(), "error": error})

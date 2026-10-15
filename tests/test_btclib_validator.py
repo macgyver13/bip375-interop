@@ -86,7 +86,8 @@ def test_btclib_unbuilt_venv_is_reported_by_adapter_and_preflight(tmp_path: Path
     not os.environ.get("BTCLIB_CHECKOUT"),
     reason="set BTCLIB_CHECKOUT to a btclib-wallet checkout built with bip375-interop build btclib",
 )
-def test_real_btclib_accepts_signed_fixture_and_rejects_tampered_signature(tmp_path: Path):
+@pytest.mark.parametrize("input_type", ["p2wpkh", "p2tr"])
+def test_real_btclib_accepts_signed_fixture_and_rejects_tampered_signature(tmp_path: Path, input_type):
     pytest.importorskip("embit")
     from bip375_interop.fixtures import build_bip375_fixture
     from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
@@ -95,20 +96,27 @@ def test_real_btclib_accepts_signed_fixture_and_rejects_tampered_signature(tmp_p
     from embit.psbt import SIGHASH
     from embit.silent_payments import SilentPaymentsPSBT
 
-    psbt = SilentPaymentsPSBT.parse(build_bip375_fixture(Scenario.from_dict(SCENARIO)))
+    scenario = Scenario.from_dict({
+        **SCENARIO, "inputs": [{**SCENARIO["inputs"][0], "type": input_type}],
+    })
+    psbt = SilentPaymentsPSBT.parse(build_bip375_fixture(scenario))
     psbt.sign_with(bip32.HDKey.from_seed(bip39.mnemonic_to_seed(mnemonic_for("test-a"))),
-                   sighash=SIGHASH.ALL)
+                   sighash=SIGHASH.DEFAULT if input_type == "p2tr" else SIGHASH.ALL)
+    # embit also sets a taproot final witness; remove it to exercise the
+    # independent finalizer on the signature field rather than that witness.
+    psbt.inputs[0].final_scriptwitness = None
     signed = psbt.serialize()
     good = tmp_path / "good.psbt"
     good.write_bytes(signed)
 
     parsed = parse_psbt(signed)
     inputs = list(parsed.inputs)
-    entry = next(e for e in inputs[0].entries if e.key_type == 0x02)
+    signature_type = 0x13 if input_type == "p2tr" else 0x02
+    entry = next(e for e in inputs[0].entries if e.key_type == signature_type)
     tampered = bytearray(entry.value)
     tampered[10] ^= 1
     inputs[0] = PsbtMap(tuple(
-        e if e.key_type != 0x02 else PsbtEntry(e.key, bytes(tampered)) for e in inputs[0].entries
+        e if e.key_type != signature_type else PsbtEntry(e.key, bytes(tampered)) for e in inputs[0].entries
     ))
     bad = tmp_path / "bad.psbt"
     bad.write_bytes(PsbtV2(parsed.globals, tuple(inputs), parsed.outputs).serialize())
@@ -118,6 +126,86 @@ def test_real_btclib_accepts_signed_fixture_and_rejects_tampered_signature(tmp_p
     assert adapter.validate([good])[0]["ok"]
     with pytest.raises(BtclibValidationError, match="bad.psbt"):
         adapter.validate([good, bad])
+
+    finalized = tmp_path / "finalized.psbt"
+    raw_tx = tmp_path / "transaction.bin"
+    assert adapter.extract(good, finalized, raw_tx) == {
+        "file": str(good), "ok": True, "error": None,
+    }
+    from embit.finalizer import finalize_psbt
+    from embit.script import Witness
+    from embit.transaction import Transaction
+
+    finalized_maps = parse_psbt(finalized.read_bytes())
+    final_witness = next(e for e in finalized_maps.inputs[0].entries if e.key_type == 0x08)
+    assert not any(e.key_type == signature_type for e in finalized_maps.inputs[0].entries)
+    transaction = Transaction.parse(raw_tx.read_bytes())
+    assert transaction.vin[0].witness.items
+    assert transaction.vout[0].value == 90_000
+    assert transaction.vout[0].script_pubkey == psbt.tx.vout[0].script_pubkey
+    assert finalize_psbt(SilentPaymentsPSBT.parse(finalized.read_bytes())).serialize() == raw_tx.read_bytes()
+    assert adapter.validate([finalized])[0]["ok"]
+
+    # Already-finalized inputs bypass signature assembly; the interpreter must
+    # still reject a corrupt witness before either artifact is overwritten.
+    witness = Witness.parse(final_witness.value)
+    signature = bytearray(witness.items[0])
+    signature[10] ^= 1
+    witness.items[0] = bytes(signature)
+    finalized_inputs = list(finalized_maps.inputs)
+    finalized_inputs[0] = PsbtMap(tuple(
+        PsbtEntry(e.key, witness.serialize()) if e.key_type == 0x08 else e
+        for e in finalized_inputs[0].entries
+    ))
+    bad_final = tmp_path / "bad-final.psbt"
+    bad_final.write_bytes(PsbtV2(
+        finalized_maps.globals, tuple(finalized_inputs), finalized_maps.outputs
+    ).serialize())
+    # Corrupt only proof metadata: transaction signatures still verify, but
+    # the BIP-375 extractor must reject the silent payment derivation proof.
+    proof_maps = [finalized_maps.globals, *finalized_maps.inputs]
+    proof_count = 0
+    for index, proof_map in enumerate(proof_maps):
+        proof_type = 0x08 if index == 0 else 0x1E
+        entries = []
+        for entry in proof_map.entries:
+            if entry.key_type == proof_type:
+                proof = bytearray(entry.value)
+                proof[10] ^= 1
+                entry = PsbtEntry(entry.key, bytes(proof))
+                proof_count += 1
+            entries.append(entry)
+        proof_maps[index] = PsbtMap(tuple(entries))
+    assert proof_count > 0
+    bad_proof = tmp_path / "bad-proof.psbt"
+    bad_proof.write_bytes(PsbtV2(
+        proof_maps[0], tuple(proof_maps[1:]), finalized_maps.outputs
+    ).serialize())
+    with pytest.raises(BtclibValidationError, match="bad-proof.psbt: extract_tx"):
+        adapter.extract(bad_proof, tmp_path / "rejected.psbt", tmp_path / "rejected.bin")
+
+    original_artifacts = (finalized.read_bytes(), raw_tx.read_bytes())
+    for invalid in (bad, bad_final, bad_proof):
+        with pytest.raises(BtclibValidationError, match=invalid.name):
+            adapter.extract(invalid, finalized, raw_tx)
+        assert (finalized.read_bytes(), raw_tx.read_bytes()) == original_artifacts
+        rejected_final = tmp_path / "rejected.psbt"
+        rejected_tx = tmp_path / "rejected.bin"
+        with pytest.raises(BtclibValidationError, match=invalid.name):
+            adapter.extract(invalid, rejected_final, rejected_tx)
+        assert not rejected_final.exists() and not rejected_tx.exists()
+
+    # Incomplete extraction flags or multiple inputs are usage errors, while
+    # artifact write errors retain the one-line per-file verdict contract.
+    plan = adapter.plan_extract(good, rejected_final, rejected_tx)
+    for argv in (plan.argv[:-3] + plan.argv[-1:], plan.argv + (str(good),)):
+        result = subprocess.run(argv, cwd=plan.cwd, capture_output=True, text=True)
+        assert result.returncode == 2
+        assert result.stdout == ""
+        assert not rejected_final.exists() and not rejected_tx.exists()
+    with pytest.raises(BtclibValidationError, match="write finalized PSBT"):
+        adapter.extract(good, tmp_path / "missing" / "finalized.psbt", rejected_tx)
+    assert not rejected_tx.exists()
 
 
 def test_btclib_worker_reports_a_missing_runtime_and_refuses_musig2():
@@ -167,3 +255,89 @@ def test_real_btclib_worker_signs_a_single_owner_send_and_btclib_extracts_it(tmp
 
     assert result.signatures_added == 1
     assert adapter.validate([final])[0]["ok"]
+
+
+def test_btclib_extraction_plan_resolves_all_paths(tmp_path: Path, monkeypatch):
+    def run(*_args, **_kwargs):
+        raise AssertionError("planning must not execute")
+
+    adapter = BtclibAdapter(_fake_checkout(tmp_path), runner=run)
+    monkeypatch.chdir(tmp_path)
+    plan = adapter.plan_extract(Path("signed.psbt"), Path("finalized.psbt"), Path("tx.bin"))
+
+    assert plan.name == "btclib-extract"
+    assert plan.argv[-5:] == (
+        "--finalized-psbt", str(tmp_path / "finalized.psbt"),
+        "--raw-tx", str(tmp_path / "tx.bin"), str(tmp_path / "signed.psbt"),
+    )
+
+
+@pytest.mark.parametrize("missing", [None, "finalized.psbt", "tx.bin"])
+def test_btclib_extraction_requires_both_outputs(tmp_path: Path, monkeypatch, missing):
+    verdict = {"file": str(tmp_path / "signed.psbt"), "ok": True, "error": None}
+
+    def run(argv, **kwargs):
+        assert kwargs["check"] is False
+        for name in ("finalized.psbt", "tx.bin"):
+            if name != missing:
+                (tmp_path / name).write_bytes(b"artifact")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(verdict), "")
+
+    adapter = BtclibAdapter(_fake_checkout(tmp_path), runner=run)
+    paths = (tmp_path / "signed.psbt", tmp_path / "finalized.psbt", tmp_path / "tx.bin")
+    if missing is None:
+        assert adapter.extract(*paths) == verdict
+    else:
+        with pytest.raises(BtclibValidationError, match="did not write.*" + missing):
+            adapter.extract(*paths)
+
+
+@pytest.mark.parametrize("response, message", [
+    ("", "exactly one"),
+    ("not JSON", "invalid JSON"),
+    ("[]", "exactly one"),
+    ("null", "exactly one"),
+    ('{"file": "wrong.psbt", "ok": true, "error": null}', "exactly one"),
+    ("duplicate", "exactly one"),
+    ("truthy", "exactly one"),
+    ("missing-error", "exactly one"),
+    ("inconsistent", "inconsistent"),
+    ("rejected", "signed.psbt: bad signature"),
+])
+def test_btclib_extraction_rejects_invalid_verdicts(tmp_path: Path, monkeypatch, response, message):
+    verdict = {"file": str(tmp_path / "signed.psbt"), "ok": True, "error": None}
+    if response == "duplicate":
+        response = json.dumps(verdict) + "\n" + json.dumps(verdict)
+    elif response == "truthy":
+        response = json.dumps({**verdict, "ok": 1})
+    elif response == "missing-error":
+        response = json.dumps({"file": verdict["file"], "ok": True})
+    elif response == "inconsistent":
+        response = json.dumps({**verdict, "error": "bad signature"})
+    elif response == "rejected":
+        response = json.dumps({**verdict, "ok": False, "error": "bad signature"})
+
+    def run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, response, "")
+
+    adapter = BtclibAdapter(_fake_checkout(tmp_path), runner=run)
+    with pytest.raises(BtclibValidationError, match=message):
+        adapter.extract(tmp_path / "signed.psbt", tmp_path / "finalized.psbt", tmp_path / "tx.bin")
+
+
+@pytest.mark.parametrize("failure", ["crash", "launch", "unbuilt"])
+def test_btclib_extraction_reports_execution_failures(tmp_path: Path, monkeypatch, failure):
+    def run(argv, **_kwargs):
+        if failure == "launch":
+            raise OSError("cannot launch")
+        return subprocess.CompletedProcess(argv, 2, "", "extractor failed")
+
+    adapter = BtclibAdapter(_fake_checkout(tmp_path), runner=run)
+    if failure == "unbuilt":
+        adapter.python.unlink()
+    with pytest.raises(BtclibValidationError, match={
+        "crash": "extractor crashed: extractor failed",
+        "launch": "extraction failed: cannot launch",
+        "unbuilt": "not built",
+    }[failure]):
+        adapter.extract(tmp_path / "signed.psbt", tmp_path / "finalized.psbt", tmp_path / "tx.bin")

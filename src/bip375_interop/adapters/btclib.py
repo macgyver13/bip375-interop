@@ -77,6 +77,57 @@ class BtclibAdapter:
             self.checkout_dir,
         )
 
+    def plan_extract(self, in_path: Path, finalized_path: Path, tx_path: Path) -> CommandPlan:
+        return CommandPlan(
+            "btclib-extract",
+            (
+                str(self.python),
+                "-I",
+                str(_SCRIPT),
+                "--finalized-psbt",
+                str(finalized_path.resolve()),
+                "--raw-tx",
+                str(tx_path.resolve()),
+                str(in_path.resolve()),
+            ),
+            self.checkout_dir,
+        )
+
+    def extract(self, in_path: Path, finalized_path: Path, tx_path: Path) -> dict:
+        """Independently finalize, verify and write the PSBT and transaction."""
+
+        if not self.python.is_file():
+            raise BtclibValidationError(f"btclib: {self.python} is not built")
+        try:
+            result = execute_plan(
+                self.plan_extract(in_path, finalized_path, tx_path), self._runner, check=False
+            )
+        except OSError as exc:
+            raise BtclibValidationError(f"btclib extraction failed: {exc}") from exc
+        if result.returncode != 0:
+            raise BtclibValidationError(f"btclib extractor crashed: {result.stderr.strip()}")
+        try:
+            results = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+        except json.JSONDecodeError as exc:
+            raise BtclibValidationError("btclib extractor returned invalid JSON") from exc
+        if (
+            len(results) != 1
+            or not isinstance(results[0], dict)
+            or results[0].get("file") != str(in_path.resolve())
+            or type(results[0].get("ok")) is not bool
+            or "error" not in results[0]
+        ):
+            raise BtclibValidationError("btclib extractor must return exactly one result for the input")
+        verdict = results[0]
+        if not verdict["ok"]:
+            raise BtclibValidationError(f"btclib rejected {in_path.name}: {verdict['error']}")
+        if verdict["error"] is not None:
+            raise BtclibValidationError("btclib extractor returned an inconsistent success result")
+        for output in (finalized_path, tx_path):
+            if not output.resolve().is_file():
+                raise BtclibValidationError(f"btclib extractor did not write {output}")
+        return verdict
+
     def validate(self, psbt_paths: Sequence[Path]) -> list[dict]:
         """Validate snapshots; return per-file results or raise on any rejection."""
 
