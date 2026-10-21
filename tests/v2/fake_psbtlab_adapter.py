@@ -33,6 +33,11 @@ def reply(request_id, status, body):
     return message
 
 
+def has_unresolved(raw):
+    return any(out.get(b"\x09") is not None and out.get(b"\x04") is None
+               for out in parse_psbt(raw).outputs)
+
+
 def faulty_roundtrip(psbt, mode):
     if mode == "drop-tx-modifiable":
         globals_map = PsbtMap(tuple(entry for entry in psbt.globals.entries if entry.key != b"\x06"))
@@ -60,9 +65,7 @@ def handle(request):
         return reply(request_id, "rejected", {"class": "psbt.native_parse_failed",
                                               "message": "fake parser rejected the bytes"})
     if operation == "native-parse":
-        unresolved = any(out.get(b"\x09") is not None and out.get(b"\x04") is None
-                         for out in parse_psbt(raw).outputs)
-        if os.environ.get("FAKE_PSBTLAB_MODE") == "reject-unresolved" and unresolved:
+        if os.environ.get("FAKE_PSBTLAB_MODE") == "reject-unresolved" and has_unresolved(raw):
             return reply(request_id, "rejected", {"class": "psbt.native_parse_failed",
                                                   "message": "fake parser refuses unresolved outputs"})
         return reply(request_id, "ok", {"nativeParser": "fake-wallet"})

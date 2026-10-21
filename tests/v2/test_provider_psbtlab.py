@@ -190,3 +190,12 @@ def test_a_psbt_the_harness_cannot_read_is_a_roundtrip_rejection_not_a_crash():
     verdict_kind, reason = Bridge({})._roundtrip_verdict(unreadable, {"psbt": encoded(unreadable)})
     assert verdict_kind == "reject"
     assert reason.startswith(": roundtrip cannot be compared: ")
+
+
+def test_libwally_refusal_of_an_unreadable_psbt_is_not_labelled_or_crashed():
+    from sp_interop.providers.psbtlab import Bridge
+
+    bridge = Bridge({"SP_PSBTLAB_ADAPTER": "libwally"})
+    refusal = {"status": "rejected", "error": {"class": "psbt.native_parse_failed", "message": "bad"}}
+    reason = bridge._native_refusal("native-parse", refusal, b"psbt\xff\x00")
+    assert reason == "libwally: native-parse rejected with psbt.native_parse_failed: bad"

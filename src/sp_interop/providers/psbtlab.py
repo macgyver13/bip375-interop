@@ -186,6 +186,15 @@ def _check_identity(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> N
             raise AdapterCrash(f"adapter {key} is {actual.get(key)!r}, manifest expects {expected[key]!r}")
 
 
+def _unresolved_or_false(raw: bytes) -> bool:
+    """interop_lab's unresolved check, false for a PSBT the harness parser cannot read."""
+
+    try:
+        return _unresolved(raw)
+    except InteropError:
+        return False
+
+
 def _describe(change: FieldChange, kind: str) -> str:
     where = change.scope if change.index is None else f"{change.scope} {change.index}"
     return f"{where} {change.field} {kind}"
@@ -314,7 +323,7 @@ class Bridge:
     def _native_refusal(self, operation: str, reply: Mapping[str, Any], raw: bytes) -> str:
         reason = self._refusal(operation, reply)
         # Same allowance as interop_lab: libwally refuses PSBTs with unresolved silent payment outputs.
-        if operation == "native-parse" and self.adapter_id == "libwally" and _unresolved(raw):
+        if operation == "native-parse" and self.adapter_id == "libwally" and _unresolved_or_false(raw):
             reason += f" (known behaviour {LIBWALLY_UNRESOLVED})"
         return reason
 
