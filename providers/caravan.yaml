@@ -9,5 +9,5 @@ launch:
   env:
     CARAVAN_CHECKOUT: "{checkout}"
 requires: [packages/caravan-psbt/dist/index.js]
-roles: [judge]
+roles: [create, resolve, judge]
 features: []

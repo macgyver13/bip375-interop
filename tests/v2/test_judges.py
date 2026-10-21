@@ -56,7 +56,7 @@ def _provider(config, provider_id):
     with ProviderClient(argv, cwd, env) as client:
         hello = client.start()
         assert hello.ok, hello.error
-        assert client.capabilities["roles"] == ["judge"]
+        assert "judge" in client.capabilities["roles"]
         yield client
 
 
