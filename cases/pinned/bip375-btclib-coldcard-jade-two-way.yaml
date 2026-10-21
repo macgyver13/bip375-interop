@@ -1,0 +1,35 @@
+# Generated from scenarios/bip375-btclib-coldcard-jade-two-way.yaml by sp_interop.pinned. Do not edit by hand.
+id: bip375-btclib-coldcard-jade-two-way
+seed: 1597673922
+suite: bip375
+network: regtest
+participants:
+- name: coldcard-a
+  provider: coldcard
+  seed_id: test-a
+- name: jade-b
+  provider: jade
+  seed_id: test-b
+coordinator: btclib
+resolver: jade-b
+finalizer: spdk
+extractor: spdk
+receivers:
+- spdk
+- btclib
+judges: all
+contribution_mode: per-input
+inputs:
+- owner: coldcard-a
+  type: p2wpkh
+  amount_sat: 100000
+  sighash: all
+- owner: jade-b
+  type: p2wpkh
+  amount_sat: 110000
+  sighash: all
+outputs:
+- type: silent-payment
+  recipient: recipient-a
+  label: null
+  amount_sat: 209000
