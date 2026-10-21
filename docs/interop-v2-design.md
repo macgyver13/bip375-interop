@@ -128,7 +128,9 @@ features: [per-input-share, co-owner, sighash-default, bip376]
 Placeholders: `{repo}`, `{checkout}`, `{rust_target}`. Python providers always get
 `PYTHONPATH=<repo>/src`. `Registry.load(repo, config)` reads all manifests, resolves
 checkout paths from `interop.yaml`, and reports a provider as `installed` only when its
-checkout (if any) exists and its launch target exists. A declared role missing from
+checkout (if any) exists, its launch target exists, and every `requires` path exists. A
+`requires` path is relative to the checkout, or starts with `{repo}/` for a file in this
+repo (sparrow's coordinator jar). A declared role missing from
 `hello` is a `provider-error` finding, not a crash.
 
 ## Case spec (`case.py`)

@@ -6,5 +6,7 @@ checkout: sparrow
 launch:
   python: harness
   module: sp_interop.providers.sparrow
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
+requires: ["{repo}/sparrow-coordinator/build/libs/sparrow-coordinator.jar"]
 roles: [create, resolve]
 features: [per-input-share, co-owner, multi-recipient]

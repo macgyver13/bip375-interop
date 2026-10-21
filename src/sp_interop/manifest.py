@@ -89,7 +89,7 @@ class ProviderManifest:
             raise fail("features", f"must be a list drawn from {', '.join(FEATURES)}")
         requires = value.get("requires", [])
         if not isinstance(requires, list) or not all(isinstance(item, str) and item for item in requires):
-            raise fail("requires", "must be a list of paths inside the checkout")
+            raise fail("requires", "must be a list of paths inside the checkout or {repo}/ paths")
         return cls(
             id=provider_id, name=value["name"], kind=value["kind"], kit=kit,
             checkout=checkout, launch=_parse_launch(value["launch"], fail),
@@ -213,8 +213,13 @@ class Registry:
             if not path.is_dir():
                 return f"checkout missing: {path}"
             for relative in manifest.requires:
-                if not (path / relative).exists():
-                    return f"not built: {path / relative} is missing"
+                # "{repo}/" names a file in this repo (sparrow-coordinator's jar); the rest sit in the checkout.
+                if relative.startswith("{repo}/"):
+                    target = self.repo / relative.removeprefix("{repo}/")
+                else:
+                    target = path / relative
+                if not target.exists():
+                    return f"not built: {target} is missing"
         launch = manifest.launch
         if launch.module is not None:
             if launch.python == "btclib":
