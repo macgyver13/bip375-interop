@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use url::Url;
 
+mod v2;
+mod v2_report;
+
 const PROFILES: [(&str, &str); 5] = [
     ("BIP-375 baseline", "baseline/interop.yaml"),
     ("BIP-375 + MuSig2 baseline", "baseline-musig2/interop.yaml"),
@@ -133,6 +136,8 @@ struct App {
     reviewed_checkout: Option<String>,
     coordinator_view: bool,
     coordinator: CoordinatorWorkflow,
+    v2_view: bool,
+    v2: v2::State,
 }
 
 impl App {
@@ -162,6 +167,8 @@ impl App {
             reviewed_checkout: None,
             coordinator_view: false,
             coordinator: CoordinatorWorkflow::default(),
+            v2_view: false,
+            v2: v2::State::default(),
         }
     }
 
@@ -937,12 +944,26 @@ impl eframe::App for App {
             ui.heading("BIP-375 interoperability");
             ui.add_enabled_ui(self.running.is_none(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.coordinator_view, false, "Regression checks");
-                    ui.selectable_value(&mut self.coordinator_view, true, "Coordinator roundtrip");
+                    if ui.selectable_label(!self.coordinator_view && !self.v2_view, "Regression checks").clicked() {
+                        self.coordinator_view = false;
+                        self.v2_view = false;
+                    }
+                    if ui.selectable_label(self.coordinator_view, "Coordinator roundtrip").clicked() {
+                        self.coordinator_view = true;
+                        self.v2_view = false;
+                    }
+                    if ui.selectable_label(self.v2_view, "v2 runs").clicked() {
+                        self.v2_view = true;
+                        self.coordinator_view = false;
+                    }
                 });
             });
-            ui.label(if self.coordinator_view { "Choose a coordinator case and verify its full PSBT roundtrip." } else { "Choose what changed, review coverage, and see why a case needs attention." });
+            ui.label(if self.v2_view { "Browse v2 case runs and run a case file." } else if self.coordinator_view { "Choose a coordinator case and verify its full PSBT roundtrip." } else { "Choose what changed, review coverage, and see why a case needs attention." });
             ui.separator();
+            if self.v2_view {
+                v2::show(ui, &mut self.v2, &self.root);
+                return;
+            }
             ui.add_enabled_ui(self.running.is_none(), |ui| {
             ui.horizontal(|ui| {
                 ui.label("Profile");
