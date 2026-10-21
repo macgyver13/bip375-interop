@@ -26,7 +26,7 @@ PROTOCOL = "sp-interop.provider/0.1"
 STATUSES = ("ok", "unsupported", "rejected", "crashed", "timeout")
 FEATURES = (
     "global-share", "per-input-share", "co-owner", "sighash-default",
-    "label-recipient", "bip376", "multi-recipient",
+    "label-recipient", "bip376", "multi-recipient", "resolve-signs",
 )
 SCRIPT_TYPES = ("p2wpkh", "p2tr-keypath")
 DEFAULT_TIMEOUT = 180

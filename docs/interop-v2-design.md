@@ -82,7 +82,9 @@ Operations and payloads (PSBTs and transactions are canonical base64 / lowercase
 
 Script types: `p2wpkh`, `p2tr-keypath` (match psbt-lab names). Features (used by the
 case generator's constraint filter): `global-share`, `per-input-share`, `co-owner`,
-`sighash-default`, `label-recipient`, `bip376`, `multi-recipient`.
+`sighash-default`, `label-recipient`, `bip376`, `multi-recipient`, `resolve-signs` (its
+`sp-resolve` also signs its own inputs, as a participant; coordinators that resolve without
+keys do not claim it).
 
 `commitment` is `sp_interop.commitment.commitment(psbt)` of the created PSBT: a hash of
 version, fallback locktime, outpoints, sequences, and each output's amount plus its SP

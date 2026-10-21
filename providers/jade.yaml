@@ -9,4 +9,4 @@ launch:
   env: {SP_INTEROP_CHECKOUT: "{checkout}"}
 requires: [build/flash_image.bin, build/qemu_efuse.bin]
 roles: [contribute, resolve, sign, spend]
-features: [global-share, per-input-share, co-owner, sighash-default, bip376]
+features: [global-share, per-input-share, co-owner, sighash-default, bip376, resolve-signs]

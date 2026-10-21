@@ -20,7 +20,7 @@ def _created(start_provider):
 def test_hello_reports_the_sole_owner_resolve_only(start_provider):
     client = start_provider("seedsigner")
     assert set(client.capabilities["roles"]) == {"resolve"}
-    assert set(client.capabilities["features"]) == {"global-share", "sighash-default"}
+    assert set(client.capabilities["features"]) == {"global-share", "sighash-default", "resolve-signs"}
     assert client.implementation["name"] == "seedsigner"
     assert len(client.implementation["sourceRevision"]) == 40
 

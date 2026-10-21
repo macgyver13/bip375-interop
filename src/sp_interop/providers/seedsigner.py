@@ -20,7 +20,7 @@ from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation
 OPERATIONS = ("hello", "reset", "sp-resolve")
 # TODO: p2tr-keypath is not exercised against the upstream signer yet.
 SCRIPT_TYPES = ("p2wpkh",)
-FEATURES = ("global-share", "sighash-default")
+FEATURES = ("global-share", "sighash-default", "resolve-signs")
 
 
 class SeedSignerProvider:

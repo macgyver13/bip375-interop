@@ -30,7 +30,7 @@ OPERATIONS = ("hello", "reset", "sp-create", "sp-contribute", "sp-resolve", "sp-
               "finalize", "extract", "judge", "scan")
 SCRIPT_TYPES = ("p2wpkh", "p2tr-keypath")
 # No sighash-default: btclib-wallet still applies the SIGHASH_ALL rule from before BIP-375 0.1.4.
-FEATURES = ("global-share", "per-input-share", "co-owner",
+FEATURES = ("global-share", "per-input-share", "co-owner", "resolve-signs",
             "label-recipient", "multi-recipient")
 # btclib refuses a bad PSBT with these; anything else is a shim or library bug.
 _REFUSALS = (BTClibValueError, BTClibTypeError)

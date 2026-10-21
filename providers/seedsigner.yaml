@@ -9,4 +9,4 @@ launch:
   module: sp_interop.providers.seedsigner
   env: {SP_INTEROP_CHECKOUT: "{checkout}"}
 roles: [resolve]
-features: [global-share, sighash-default]
+features: [global-share, sighash-default, resolve-signs]

@@ -133,7 +133,8 @@ def reject_reasons(row: Row, catalog: Catalog) -> list[str]:
         if row["resolver"] == "first" and count == 1:
             reasons.append("resolver-first")
         index = 1 if row["resolver"] == "first" else count
-        if not catalog.claims(row[f"signer-{index}"], Role.RESOLVE):
+        # A participant that resolves also signs its own inputs; a keyless coordinator cannot.
+        if not catalog.has(row[f"signer-{index}"], "resolve-signs"):
             reasons.append("resolver-participant")
     if row["outputs"] == "sp-1-label" and not catalog.has(row["coordinator"], "label-recipient"):
         reasons.append("label-recipient")

@@ -12,10 +12,11 @@ FULL = ["global-share", "per-input-share", "co-owner", "sighash-default", "label
 # id: (roles, features, installed)
 PROVIDERS = {
     "btc": (["create", "contribute", "resolve", "sign", "finalize", "extract", "judge", "receive"],
-            FULL, True),
+            FULL + ["resolve-signs"], True),
     "cold": (["contribute", "resolve", "sign", "spend"],
-             ["global-share", "per-input-share", "co-owner", "sighash-default"], True),
-    "seed": (["contribute", "resolve", "sign"], ["per-input-share", "sighash-default"], True),
+             ["global-share", "per-input-share", "co-owner", "sighash-default", "resolve-signs"], True),
+    "seed": (["contribute", "resolve", "sign"], ["per-input-share", "sighash-default", "resolve-signs"],
+             True),
     "spdk": (["create", "resolve", "finalize", "extract", "judge", "receive"], FULL, True),
     "judge": (["judge"], [], True),
     "sparrow": (["create", "resolve"], ["per-input-share", "co-owner", "multi-recipient"], False),
@@ -100,7 +101,7 @@ BASE = {
     "input-2-type": None, "input-2-sighash": None, "outputs": "sp-1", "finalizer": "btc",
     "extractor": "btc",
 }
-RESOLVE_ONLY = (["resolve"], ["global-share", "sighash-default"], True)
+RESOLVE_ONLY = (["resolve"], ["global-share", "sighash-default", "resolve-signs"], True)
 SMALL = {
     "btc": PROVIDERS["btc"], "cold": PROVIDERS["cold"], "seed": PROVIDERS["seed"],
     "plain": (["create", "resolve"], [], True),
@@ -184,3 +185,9 @@ def test_gaps_name_uninstalled_providers_with_what_they_add(tmp_path):
     assert gaps["sparrow"]["reason"] == "not built"
     assert gaps["sparrow"]["would_add"] > 0
     assert gaps["judge-two"]["would_add"] == 0
+
+
+def test_a_keyless_coordinator_never_resolves_as_a_participant(tmp_path):
+    rows = gen.valid_rows(registry(tmp_path))
+    assert not any(row[f"signer-{n}"] == "spdk"
+                   for row in rows for n in range(1, row["participants"] + 1))
