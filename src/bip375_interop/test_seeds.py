@@ -8,6 +8,8 @@ TEST_MNEMONICS = {
     "test-b": "legal winner thank year wave sausage worth useful legal winner thank yellow",
     "test-c": "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
     "jade-single": "paddle puppy easily actor poet apart screen drastic city front predict damp",
+    # The second BIP-375 test vector wallet; test-a is the first.
+    "vector-zoo": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
 }
 
 
