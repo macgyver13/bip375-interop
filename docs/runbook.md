@@ -1190,3 +1190,27 @@ produce release evidence.
   cd <jade checkout> && idf.py build
   ./main/qemu/make_flash_img.sh "$PWD/build/flash_image.bin" "$PWD/build/qemu_efuse.bin"
   ```
+
+## Building SPDK against a development checkout
+
+`spdk-cli` and `spdk-coordinator` pin spdk and rust-psbt by git revision. To test
+local changes, copy `cargo-dev-patch.example.toml` to `cargo-dev-patch.toml`
+(gitignored), set the paths, and rebuild both from their crate directories:
+
+```bash
+cd spdk-cli && CARGO_TARGET_DIR="$HOME/work/rust-target" cargo build --release --config ../cargo-dev-patch.toml
+cd spdk-coordinator && CARGO_TARGET_DIR="$HOME/work/rust-target" cargo build --release --config ../cargo-dev-patch.toml
+```
+
+rust-psbt is patched too, because spdk and spdk-cli pin different rust-psbt
+revisions and mixing them does not compile. The build rewrites both crates'
+`Cargo.lock` to the local paths: do not commit those changes. While they stand,
+reports name the build `spdk@local:<git describe of the spdk checkout>` and
+`rust-psbt@local`. To return to the pins, restore both lockfiles and rebuild
+without `--config`:
+
+```bash
+git checkout -- spdk-cli/Cargo.lock spdk-coordinator/Cargo.lock
+cd spdk-cli && CARGO_TARGET_DIR="$HOME/work/rust-target" cargo build --release
+cd spdk-coordinator && CARGO_TARGET_DIR="$HOME/work/rust-target" cargo build --release
+```

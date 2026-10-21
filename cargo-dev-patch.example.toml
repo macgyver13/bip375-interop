@@ -1,0 +1,11 @@
+# Build spdk-cli and spdk-coordinator against local checkouts instead of their pinned
+# git revisions. Copy to cargo-dev-patch.toml (gitignored), point the paths at your
+# checkouts, and build with: cargo build --release --config ../cargo-dev-patch.toml
+# rust-psbt must be patched too: spdk and spdk-cli pin different rust-psbt revisions.
+[patch."https://github.com/macgyver13/spdk.git"]
+psbt = { path = "/Users/macgyver/src/spdk/psbt" }
+silentpayments = { path = "/Users/macgyver/src/spdk/silentpayments" }
+spdk-wallet = { path = "/Users/macgyver/src/spdk/spdk-wallet" }
+
+[patch."https://gitea.bitcoin.ninja/macgyver/rust-psbt.git"]
+psbt-v2 = { path = "/Users/macgyver/src/rust-psbt-spdk" }

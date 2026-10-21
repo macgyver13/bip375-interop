@@ -12,3 +12,4 @@ __pycache__/
 /sparrow-coordinator/target/
 /.checkouts/
 interop.fetched.yaml
+/cargo-dev-patch.toml

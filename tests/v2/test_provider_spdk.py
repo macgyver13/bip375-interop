@@ -66,11 +66,17 @@ def test_scan_finds_plain_and_labeled_outputs(start_provider):
                      {"recipient": "rcpt-1", "vout": 1, "amount_sat": 39_000, "label": 3}]
 
 
-def test_identity_names_the_compiled_in_revisions():
-    from sp_interop.providers.spdk import pinned_implementation, pinned_revisions
+def test_identity_reads_git_and_local_revisions_from_the_lockfile(tmp_path):
+    from sp_interop.providers.spdk import built_revisions
 
-    revisions = pinned_revisions()
-    assert set(revisions) == {"spdk", "rust-psbt"}
-    block = pinned_implementation()
-    assert block["sourceRevision"] == revisions["spdk"]
-    assert block["version"] == f"rust-psbt@{revisions['rust-psbt'][:8]} spdk@{revisions['spdk'][:8]}"
+    lock = tmp_path / "Cargo.lock"
+    lock.write_text('''[[package]]
+name = "psbt"
+version = "0.1.0"
+source = "git+https://github.com/macgyver13/spdk.git?rev=7df4615a#7df4615a63d87b1f6fab43390c92d2cbbad1a31a"
+
+[[package]]
+name = "psbt-v2"
+version = "0.3.0"
+''')
+    assert built_revisions(lock) == {"spdk": "7df4615a63d87b1f6fab43390c92d2cbbad1a31a", "rust-psbt": "local"}
