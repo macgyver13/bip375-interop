@@ -34,12 +34,22 @@ def _embit(path: Path) -> tuple[CommandPlan, ...]:
     return (CommandPlan("embit-install", (sys.executable, "-m", "pip", "install", "-q", "-e", "."), path),)
 
 
+# tx-verify has no external checkout (it only pulls crates.io dependencies),
+# so it rides along with the "spdk" profile entry below rather than getting
+# its own checkout key.
+_TX_VERIFY_DIR = Path(__file__).resolve().parents[2] / "tx-verify"
+
+
+def _tx_verify() -> tuple[CommandPlan, ...]:
+    return (CommandPlan("tx-verify-build", ("cargo", "build", "--release"), _TX_VERIFY_DIR),)
+
+
 _PLANS = {
     "coldcard": lambda path: ColdcardAdapter(path).plan_build(),
     "jade": lambda path: JadeAdapter(path, require_build=False).plan_build(),
     "seedsigner": lambda path: SeedSignerAdapter(path).plan_build(),
     "caravan": lambda path: CaravanAdapter(path).plan_build(),
-    "spdk": lambda path: SpdkAdapter(path).plan_build() + SpdkCoordinatorAdapter(path).plan_build(),
+    "spdk": lambda path: SpdkAdapter(path).plan_build() + SpdkCoordinatorAdapter(path).plan_build() + _tx_verify(),
     "btclib": lambda path: BtclibAdapter(path).plan_build(),
     "silent-pay": _silent_pay,
     "embit": _embit,
