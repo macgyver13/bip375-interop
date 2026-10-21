@@ -54,6 +54,8 @@ pub struct State {
     published: String,
     mode: Mode,
     case_path: String,
+    /// Case files under cases/ and cases/pinned/, read on reload.
+    cases: Vec<crate::v2_cases::CaseFile>,
     gate_project: Option<String>,
     budget: String,
     prevouts: Prevouts,
@@ -183,6 +185,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
 impl State {
     fn reload(&mut self, root: &Path) {
         self.runs = v2_report::load_runs(root);
+        self.cases = crate::v2_cases::list_cases(root);
         self.loaded = true;
     }
 
@@ -609,15 +612,62 @@ fn fuzz_controls(ui: &mut egui::Ui, state: &mut State) {
 }
 
 fn case_controls(ui: &mut egui::Ui, state: &mut State) {
+    let installed: Option<Vec<String>> = match &state.providers {
+        Some(Ok(providers)) => Some(providers.iter().filter(|p| p.installed).map(|p| p.id.clone()).collect()),
+        _ => None,
+    };
+    // Providers a case needs that are not installed; empty when the list is not loaded yet.
+    let missing = |case: &crate::v2_cases::CaseFile| -> Vec<String> {
+        installed.as_ref().map_or_else(Vec::new, |installed| {
+            case.providers().into_iter().filter(|p| !installed.iter().any(|i| i == p)).map(str::to_owned).collect()
+        })
+    };
+    let selected = state.cases.iter().find(|case| case.path == state.case_path.trim());
     ui.horizontal_wrapped(|ui| {
-        ui.label("Case file");
+        ui.label("Case");
+        egui::ComboBox::from_id_salt("v2-case-pick")
+            .width(360.0)
+            .selected_text(selected.map_or("choose a case".to_owned(), |case| case.id.clone()))
+            .show_ui(ui, |ui| {
+                let mut group = "";
+                for case in &state.cases {
+                    let dir = if case.path.starts_with("cases/pinned/") { "Pinned (converted scenarios)" } else { "Cases" };
+                    if dir != group {
+                        ui.label(RichText::new(dir).weak());
+                        group = dir;
+                    }
+                    let lacking = missing(case);
+                    let mut text = RichText::new(&case.id);
+                    if !lacking.is_empty() {
+                        text = text.weak();
+                    }
+                    let hover = if lacking.is_empty() {
+                        case.summary()
+                    } else {
+                        format!("{}\nNot installed: {}", case.summary(), lacking.join(", "))
+                    };
+                    if ui.selectable_label(state.case_path.trim() == case.path, text).on_hover_text(hover).clicked() {
+                        state.case_path = case.path.clone();
+                    }
+                }
+            });
+        ui.radio_value(&mut state.prevouts, Prevouts::Offline, "Offline");
+        ui.radio_value(&mut state.prevouts, Prevouts::Regtest, "Regtest");
+    });
+    if let Some(case) = selected {
+        ui.label(RichText::new(case.summary()).weak());
+        let lacking = missing(case);
+        if !lacking.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("Needs providers that are not installed: {}", lacking.join(", ")));
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("or a case file");
         ui.add(
             egui::TextEdit::singleline(&mut state.case_path)
                 .hint_text("case YAML, relative to the repo root")
                 .desired_width(360.0),
         );
-        ui.radio_value(&mut state.prevouts, Prevouts::Offline, "Offline");
-        ui.radio_value(&mut state.prevouts, Prevouts::Regtest, "Regtest");
     });
 }
 

@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use url::Url;
 
 mod v2;
+mod v2_cases;
 mod v2_providers;
 mod v2_report;
 

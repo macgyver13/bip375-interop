@@ -55,7 +55,7 @@ Select **v2 runs** for four screens: **Providers**, **New run**, **Runs** and **
 - **Vectors** runs `sp_interop.cli vectors` against every installed provider. The vectors command has no progress flag, so the view shows a spinner until the report opens in Runs.
 - **Gate** runs `sp_interop.cli gate --project ID --progress-json`, where ID is the provider under test from the dropdown. Budget is optional: a blank field leaves the CLI default (10m). **Preview cases** runs the same command with `--dry-run` and lists the generated case ids without running them.
 - **Fuzz** runs `sp_interop.cli fuzz --seed N --budget T --progress-json`. The seed is required, and **Random** fills it with a number under one million. Budget is required (for example `90s`, `10m` or `1h`). Max cases is optional. The regtest sample slider (0 to 1) sends `--regtest-sample F` for offline runs. Regtest sends `--chain regtest` instead, which runs every case on regtest, so the slider is disabled. The report opens in Runs when the run ends.
-- **Case** runs `sp_interop.cli case run PATH --progress-json`, with a case YAML path relative to the repo root.
+- **Case** runs `sp_interop.cli case run PATH --progress-json`. Pick a case from the dropdown: it lists `cases/*.yaml`, then the converted scenarios in `cases/pinned/`, by id. Hovering an entry shows who creates, signs, finalizes and spends; entries needing a provider that is not installed are dimmed, and selecting one shows which (open Providers once so the installed list is known). The field below takes any other case path relative to the repo root. New case files appear after Runs > Refresh or a restart.
 
 Offline and Regtest pick the prevout backend for Gate, Fuzz and Case. Regtest adds `--chain regtest`.
 
