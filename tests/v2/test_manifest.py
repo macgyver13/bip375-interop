@@ -166,3 +166,10 @@ def test_requires_command_must_exit_zero_for_installed(tmp_path, probe, reason):
     entry = Registry.load(tmp_path, _config()).get("probed")
     assert entry.installed is (reason is None)
     assert entry.reason == reason
+
+
+def test_psbtlab_bridge_manifests_load_only_when_opted_in():
+    default = Registry.load(REPO, _config())
+    opted = Registry.load(REPO, _config(), include_psbtlab=True)
+    assert not [provider_id for provider_id in default.providers if provider_id.startswith("psbtlab-")]
+    assert {"psbtlab-rust-psbt-v2", "psbtlab-libwally"} <= set(opted.providers)

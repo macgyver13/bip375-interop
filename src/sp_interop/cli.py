@@ -31,6 +31,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sp-interop")
     parser.add_argument("--config", type=Path, default=Path("interop.yaml"))
     parser.add_argument("--allow-dirty", action="store_true")
+    parser.add_argument("--psbtlab", action="store_true",
+                        help="also load the opt-in psbt-lab bridge providers")
     commands = parser.add_subparsers(dest="command", required=True)
     providers = commands.add_parser("providers", help="list providers and their installed state")
     providers.add_argument("--json", action="store_true")
@@ -135,7 +137,7 @@ def _case_run(args) -> int:
     config = load_config(args.config)
     if args.allow_dirty:
         config = replace(config, allow_dirty=True)
-    registry = Registry.load(REPO_ROOT, config)
+    registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
     spec = CaseSpec.from_yaml(args.spec)
     override = tuple(args.judges.split(",")) if args.judges else None
     judges = judge_ids(spec, registry, override)
@@ -251,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command in ("vectors", "provider-check"):
         try:
-            registry = Registry.load(REPO_ROOT, load_config(args.config))
+            registry = Registry.load(REPO_ROOT, load_config(args.config),
+                                         include_psbtlab=args.psbtlab)
             if args.command == "vectors":
                 return _vectors(registry, args)
             return _provider_check(registry, args.manifest)
@@ -265,7 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "case":
             return _case_run(args)
-        registry = Registry.load(REPO_ROOT, load_config(args.config))
+        registry = Registry.load(REPO_ROOT, load_config(args.config),
+                                         include_psbtlab=args.psbtlab)
         return _providers(registry, args.json, args.hello)
     except InteropError as exc:
         print(f"sp-interop: {exc}", file=sys.stderr)

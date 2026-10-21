@@ -63,3 +63,8 @@ def test_bad_config_is_a_setup_failure(tmp_path, capsys):
 def test_later_milestones_exit_2(argv, capsys):
     assert cli.main(argv) == 2
     assert "not implemented in this milestone" in capsys.readouterr().err
+
+
+def test_psbtlab_flag_is_global():
+    assert cli._parser().parse_args(["--psbtlab", "providers"]).psbtlab is True
+    assert cli._parser().parse_args(["providers"]).psbtlab is False

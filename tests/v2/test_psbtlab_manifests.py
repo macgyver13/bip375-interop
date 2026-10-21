@@ -25,7 +25,7 @@ DOCKER = {"id": "rust-psbt-v2", "command": "docker", "args": ["run", "--rm", "-i
 def test_generated_manifest_is_a_judge_launched_through_the_shim(tmp_path):
     manifest = adapters_file(tmp_path / "providers" / "psbtlab" / "adapters.json", [DOCKER])
     written = generate(manifest, tmp_path / "providers")
-    assert written == [tmp_path / "providers" / "psbtlab-rust-psbt-v2.yaml"]
+    assert written == [tmp_path / "providers" / "psbtlab" / "psbtlab-rust-psbt-v2.yaml"]
     loaded = ProviderManifest.load(written[0])
     assert loaded.id == "psbtlab-rust-psbt-v2"
     assert loaded.kind == "validator"
@@ -43,9 +43,9 @@ def test_bare_commands_probe_their_version_and_paths_do_not(tmp_path):
     absolute = {"id": "local", "command": "/opt/adapters/local", "expected": DOCKER["expected"]}
     manifest = adapters_file(tmp_path / "providers" / "psbtlab" / "adapters.json", [bare, absolute])
     generate(manifest, tmp_path / "providers")
-    assert ProviderManifest.load(tmp_path / "providers" / "psbtlab-cli.yaml").requires_command == (
+    assert ProviderManifest.load(tmp_path / "providers" / "psbtlab" / "psbtlab-cli.yaml").requires_command == (
         "psbt-cli", "--version")
-    assert ProviderManifest.load(tmp_path / "providers" / "psbtlab-local.yaml").requires_command == ()
+    assert ProviderManifest.load(tmp_path / "providers" / "psbtlab" / "psbtlab-local.yaml").requires_command == ()
 
 
 def test_manifest_outside_the_repo_is_referenced_by_absolute_path(tmp_path):
@@ -53,7 +53,7 @@ def test_manifest_outside_the_repo_is_referenced_by_absolute_path(tmp_path):
     out = tmp_path / "repo" / "providers"
     out.mkdir(parents=True)
     generate(manifest, out)
-    env = ProviderManifest.load(out / "psbtlab-rust-psbt-v2.yaml").launch.env
+    env = ProviderManifest.load(out / "psbtlab" / "psbtlab-rust-psbt-v2.yaml").launch.env
     assert env["SP_PSBTLAB_MANIFEST"] == str(manifest.resolve())
 
 
@@ -73,4 +73,4 @@ def test_committed_bridge_manifests_match_the_generator(tmp_path):
     written = generate(staged / "psbtlab" / "adapters.json", staged)
     assert {path.name for path in written} == {"psbtlab-rust-psbt-v2.yaml", "psbtlab-libwally.yaml"}
     for path in written:
-        assert path.read_text() == (REPO / "providers" / path.name).read_text()
+        assert path.read_text() == (REPO / "providers" / "psbtlab" / path.name).read_text()

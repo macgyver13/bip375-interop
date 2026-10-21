@@ -2,7 +2,7 @@
 
     python -m sp_interop.psbtlab_manifests <adapters.json> providers/
 
-Each adapter becomes ``providers/psbtlab-<id>.yaml``: a judge launched through
+Each adapter becomes ``providers/psbtlab/psbtlab-<id>.yaml``: a judge launched through
 ``sp_interop.providers.psbtlab`` with SP_PSBTLAB_MANIFEST naming the psbt-lab
 manifest and SP_PSBTLAB_ADAPTER naming the adapter. The adapter's command must
 answer its probe (``requires_command``) before the provider counts as installed,
@@ -71,11 +71,13 @@ def generate(manifest: Path, out_dir: Path) -> list[Path]:
         raise ValueError(f"{manifest} is not a {SCHEMA} manifest")
     repo = out_dir.resolve().parent
     reference = _manifest_reference(manifest, repo)
+    target = out_dir / "psbtlab"
+    target.mkdir(parents=True, exist_ok=True)
     written = []
     for adapter in value.get("adapters", []):
         if not isinstance(adapter.get("id"), str) or not isinstance(adapter.get("command"), str):
             raise ValueError(f"{manifest}: every adapter needs a string id and command")
-        path = out_dir / f"psbtlab-{adapter['id']}.yaml"
+        path = target / f"psbtlab-{adapter['id']}.yaml"
         path.write_text(_render(adapter, reference, manifest.name))
         ProviderManifest.load(path)
         written.append(path)

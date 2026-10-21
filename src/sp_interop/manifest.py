@@ -159,10 +159,15 @@ class Registry:
     providers: Mapping[str, ProviderEntry]
 
     @classmethod
-    def load(cls, repo_root: Path, harness_config: HarnessConfig) -> "Registry":
+    def load(cls, repo_root: Path, harness_config: HarnessConfig,
+             include_psbtlab: bool = False) -> "Registry":
         entries: dict[str, ProviderEntry] = {}
         registry = cls(repo_root, harness_config, entries)
-        for path in sorted((repo_root / "providers").glob("*.yaml")):
+        paths = sorted((repo_root / "providers").glob("*.yaml"))
+        if include_psbtlab:
+            # Opt-in psbt-lab bridge manifests, generated beside their adapters.json.
+            paths += sorted((repo_root / "providers" / "psbtlab").glob("*.yaml"))
+        for path in paths:
             manifest = ProviderManifest.load(path)
             if manifest.id in entries:
                 raise ConfigurationError(f"{path}: provider id {manifest.id!r} is declared twice")
