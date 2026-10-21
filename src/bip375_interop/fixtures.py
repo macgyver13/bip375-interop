@@ -27,6 +27,38 @@ def _sighash_type(item: dict) -> int:
     return _SIGHASH_TYPES[sighash]
 
 
+def sp_spend_test_tweak(index: int) -> bytes:
+    """The fixed sp_tweak the generated sp-spend input at ``index`` carries."""
+
+    from embit.hashes import tagged_hash
+
+    return tagged_hash("bip375-interop/sp-spend-test-tweak", bytes([index]))
+
+
+def sp_spend_input(scope, root, amount: int, tweak: bytes, sighash_type: int) -> None:
+    """Fill ``scope`` as a BIP-376 input spending a Silent Payment output.
+
+    ``root`` is the owner's HD root (test seed), ``tweak`` the output's sp_tweak. The
+    output key is the owner's own spend key plus the tweak, not a BIP-341 internal-key
+    tweak, so the script is built directly rather than via script.p2tr(). The Updater
+    records sp_tweak plus a BIP-32 hint to the untweaked spend key so the owner can
+    recompute and sign it. The caller sets the outpoint and sequence.
+    """
+
+    from embit import script
+    from embit.psbt import DerivationPath
+    from embit.transaction import TransactionOutput
+
+    path = _BIP352_SPEND_PATH
+    spend_hd = root.derive(path)
+    spend_pubkey = spend_hd.get_public_key()
+    output_key = spend_hd.key.sp_spend_tweak(tweak)
+    scope.witness_utxo = TransactionOutput(amount, script.Script(b"\x51\x20" + output_key.xonly()))
+    scope.sp_tweak = tweak
+    scope.sp_spend_bip32_derivations[spend_pubkey.sec()] = DerivationPath(root.my_fingerprint, path)
+    scope.sighash_type = sighash_type
+
+
 def build_bip375_fixture(scenario: Scenario) -> bytes:
     """Create an unresolved, per-input BIP-375 PSBTv2 from scenario intent.
 
@@ -50,7 +82,6 @@ def build_bip375_fixture(scenario: Scenario) -> bytes:
         )
     try:
         from embit import bip32, bip39, ec, script
-        from embit.hashes import tagged_hash
         from embit.psbt import DerivationPath
         from embit.silent_payments import SilentPaymentData, SilentPaymentsPSBT
         from embit.silent_payments.psbt import SPInputScope, SPOutputScope
@@ -106,25 +137,7 @@ def build_bip375_fixture(scenario: Scenario) -> bytes:
             # under test.
             scope.sighash_type = _sighash_type(item)
         else:
-            # sp-spend (BIP-376): this input is itself a previously-received
-            # Silent Payment output. Its output key is the owner's own spend
-            # key plus a per-input scalar (sp_tweak) -- not a BIP-341
-            # internal-key tweak, so build the script directly rather than via
-            # script.p2tr(). The Updater records sp_tweak plus a BIP-32 hint to
-            # the untweaked spend key so the owner can recompute and sign it.
-            path = _BIP352_SPEND_PATH
-            spend_hd = root.derive(path)
-            spend_pubkey = spend_hd.get_public_key()
-            tweak = tagged_hash("bip375-interop/sp-spend-test-tweak", bytes([index]))
-            output_key = spend_hd.key.sp_spend_tweak(tweak)
-            scope.witness_utxo = TransactionOutput(
-                amount, script.Script(b"\x51\x20" + output_key.xonly())
-            )
-            scope.sp_tweak = tweak
-            scope.sp_spend_bip32_derivations[spend_pubkey.sec()] = DerivationPath(
-                root.my_fingerprint, path
-            )
-            scope.sighash_type = _sighash_type(item)
+            sp_spend_input(scope, root, amount, sp_spend_test_tweak(index), _sighash_type(item))
         psbt.add_input(scope)
         total += amount
 

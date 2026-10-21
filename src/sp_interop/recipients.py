@@ -37,6 +37,14 @@ def known_recipient_ids() -> tuple[str, ...]:
     return (*_SEEDS, *_LEGACY)
 
 
+def recipient_seed_id(recipient_id: str) -> str:
+    """The published test seed whose wallet is ``recipient_id`` (its spend key owner)."""
+
+    if recipient_id not in _SEEDS:
+        raise ConfigurationError(f"recipient {recipient_id!r} has no wallet seed to spend from")
+    return _SEEDS[recipient_id]
+
+
 @lru_cache(maxsize=None)
 def recipient(recipient_id: str) -> Recipient:
     if recipient_id in _LEGACY:

@@ -36,6 +36,7 @@ src/sp_interop/
   legacy.py        CaseSpec -> bip375_interop.models.Scenario, reuse of old checks
   prevouts.py      PrevoutBackend, OfflineBackend, RegtestBackend
   hops.py          run_case(): the hop engine
+  spend.py         BIP-376: sp_tweak recomputed from a send, and the spend PSBT builder
   judges.py        vote collection over judge providers
   findings.py      finding classes, rules file, exit code
   report.py        report JSON schema, writer, HTML renderer
@@ -156,10 +157,19 @@ inputs:
 outputs:
   - {type: silent-payment, recipient: rcpt-1, label: null, amount_sat: 99000}
   - {type: p2wpkh, amount_sat: 500}            # plain output to the fixed plain key
+spend:                           # optional (M4): BIP-376 spend of the first received SP output
+  provider: coldcard             # must claim the spend role and the bip376 feature
+  outputs: [{type: p2wpkh, amount_sat: 98000}]
 ```
 
 `CaseSpec.from_yaml/to_yaml/canonical()`; the canonical form sorts keys and drops `id`,
-so the default id is stable. Validation errors are `ConfigurationError` with the field.
+so the default id is stable. A case without `spend` has the same canonical form and id as
+before. Validation errors are `ConfigurationError` with the field.
+
+`spend` needs a silent payment output to a scannable recipient. Its outputs are plain
+(`p2wpkh` or `p2tr`), because a spend cannot yet create silent payment outputs, and they
+must total less than the smallest silent payment output (the fee). The provider's claim on
+`spend` and `bip376` is checked against its manifest when the case runs.
 
 Implementation notes from M0: input `type` is `p2wpkh` or `p2tr-keypath`; plain output
 types are `p2wpkh` or `p2tr`; omitted fields default to suite `bip375`, resolver = last
@@ -237,6 +247,19 @@ JSON-RPC over HTTP with the cookie (preferred: stdlib `urllib`).
 6. Final checks: `tx-verify` judge on the raw tx with prevouts (script verdict); each
    receiver `scan`; expected found set = every SP output with a scannable recipient;
    `backend.settle`.
+7. BIP-376 spend (only when `spend` is set). The spent output is the lowest-vout output a
+   receiver found. Its sp_tweak is recomputed from the send transaction, its prevouts and the
+   recipient's scan and spend keys (`spend.py`), and must reproduce the output script, else the
+   spend is `n/a`. The send transaction is the parent (offline) or the mined transaction
+   (regtest). Spend hops follow on the same case with `phase: "spend"`: `spend-build`
+   (the harness, role `create`, provider `harness`, builds the PSBT from the recipient's test
+   seed: rcpt-1 is test-c, rcpt-2 is jade-single), `spend` (`sp-spend` on the spender, with
+   the commitment checked and an additive merge), then `finalize` and `extract` with the
+   case's finalizer and extractor. The extracted transaction is written as `spend.tx`. Judges
+   vote on each PSBT stage as for the send. The spend is judged by tx-verify with its prevout
+   and then `backend.settle`. A spender failure is a `spend-fail` attributed to the spender,
+   an invalid spend transaction or mempool rejection is a `spend-fail` attributed to the
+   extractor, and a missing or unrecomputable output is `n/a` with a reason.
 
 After every PSBT-producing hop, `judges.collect(snapshot, stage)` asks every installed
 provider claiming `judge` (or the case's list) and records votes. A provider error at a
@@ -274,7 +297,7 @@ matches a rule, 1 when any does not or a rule's finding disappeared in a full ru
                   invariants: {ok, failures: [str]},
                   votes: [{judge, verdict, reason}]}],
           final: {script: {verdict, reason}, receivers: [{provider, found, expected, verdict, reason}],
-                  mempool, mined, spend},
+                  mempool, mined, spend: {verdict: spent|spend-fail|n/a, reason, tx, mempool, mined}},
           findings: [{class, provider, role, hop, reason, rule}]}],
  coverage: {gaps: [{provider, reason, would_add}]},
  summary: {cases, clean, known, unmatched, errors}, exit_code}
