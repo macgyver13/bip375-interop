@@ -36,7 +36,7 @@ The GUI uses `coordinator-list`, `coordinator-setup SCENARIO`, and `run-coordina
 
 ## v2 runs
 
-Select **v2 runs** for four screens: **Providers**, **New run**, **Runs** and **Findings**. Every command runs from the repo root with `PYTHONPATH=src`. Python is `.venv/bin/python` when present, otherwise `python3`. Progress events stream into the status line at the top of the view. Exit codes 0 and 1 open the new run's report in Runs (exit 1 means some finding matches no rule). Any nonzero exit shows the command's stderr.
+Select **v2 runs** for four screens: **Providers**, **New run**, **Runs** and **Findings**. Every command runs from the repo root with `PYTHONPATH=src`. Python is `.venv/bin/python` when present, otherwise `python3`. Progress events stream into the status line at the top of the view. Exit codes 0 and 1 open the new run's report in Runs (exit 1 means some finding matches no rule, which is an outcome, not a failure). Any other exit, such as 2 for a setup refusal, shows the command's stderr in the error color.
 
 **Runs** lists the reports under `artifacts/v2/*/report.json`, newest first. Each row names the run's mode (case, gate, vectors, fuzz or replay), and a fuzz run also shows its seed. For a vectors-mode report, a provider by role grid comes first, with pass / differs / fail / unsupported counts per workflow role (fail in the error color, differs in the warning color), then a judge agreement table. The case list follows. Selecting a run lists its cases with their status and finding count. Selecting a case opens its detail:
 
@@ -48,9 +48,9 @@ Select **v2 runs** for four screens: **Providers**, **New run**, **Runs** and **
 - **Shrunk case** appears when the fuzzer shrank the case. It shows the shrunk spec as indented `key: value` lines, the attempt count, and **Promote shrunk**. The CLI promotes the shrunk spec whenever a case has one, so both Promote buttons write the shrunk spec.
 - The artifacts panel lists the files in the case's artifact directory.
 
-**Providers** runs `python -m sp_interop.cli providers --json` and lists each provider with its kind, kit membership, installed state (or the reason it is not installed) and role chips. Claimed roles are framed and bold. The ladder above the table shows Level 0 (Conformance, ready when `bip375-reference` is installed), Level 1 (Kit, ready when every kit provider is installed), Level 2 (Partners, a count of installed non-kit providers) and Level 3 (Published, ready when a published report path is set). The published path is saved with the app's settings. Refresh rereads the registry.
+**Providers** runs `python -m sp_interop.cli providers --json` and lists each provider with its kind, kit membership, installed state (or the reason it is not installed) and one column per role: a dot marks a claimed role, a faint dot an unclaimed one; hover a mark to name it. The table scrolls sideways in a narrow window. The ladder above the table shows Level 0 (Conformance, ready when `bip375-reference` is installed), Level 1 (Kit, ready when every kit provider is installed), Level 2 (Partners, a count of installed non-kit providers) and Level 3 (Published, ready when a published report path is set). The published path is saved with the app's settings. Refresh rereads the registry.
 
-**New run** has four modes:
+**New run** starts with **Allow dirty checkouts**. Tick it when any checkout has uncommitted work (a built Coldcard always does); it passes `--allow-dirty`, and the run is marked non-reproducible. Without it such a run stops with exit 2, "checkout is dirty". Then pick one of four modes:
 
 - **Vectors** runs `sp_interop.cli vectors` against every installed provider. The vectors command has no progress flag, so the view shows a spinner until the report opens in Runs.
 - **Gate** runs `sp_interop.cli gate --project ID --progress-json`, where ID is the provider under test from the dropdown. Budget is optional: a blank field leaves the CLI default (10m). **Preview cases** runs the same command with `--dry-run` and lists the generated case ids without running them.
@@ -59,4 +59,4 @@ Select **v2 runs** for four screens: **Providers**, **New run**, **Runs** and **
 
 Offline and Regtest pick the prevout backend for Gate, Fuzz and Case. Regtest adds `--chain regtest`.
 
-**Findings** lists the selected run's findings in two groups: unmatched findings, then findings that match a rule. Selecting a finding opens its case in Runs. Matched findings show the rule id. The report does not carry the rule's status, which is in `findings.yaml`. Coverage gaps from the report follow, with the provider, the reason and the roles it would add.
+**Findings** lists the selected run's findings in two groups: unmatched findings, then findings that match a rule. Selecting a finding opens its case in Runs. Matched findings show the rule id. The report does not carry the rule's status, which is in `findings.yaml`. Coverage gaps from the report follow: each uninstalled provider, why, and what installing it would add (a pairwise case count for gate and fuzz runs, the roles it would test for vector runs).
