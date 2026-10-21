@@ -156,6 +156,40 @@ def test_coordinator_resolver(run):
     ]
 
 
+def test_last_contributor_that_resolves_early_is_confirmed_and_skips_its_signing(run):
+    case = run(TWO.replace("resolver: bob", "resolver: coordinator"),
+               faults={"signer-a": "sp-contribute:resolve-early"})
+    assert case["status"] == "clean", case["findings"]
+    assert sequence(case) == [
+        ("create", "coord", None, "ok"),
+        ("contribute", "signer-a", "alice", "ok"),
+        ("contribute", "signer-a", "bob", "ok"),
+        ("resolve", "coord", None, "ok"),
+        ("sign", "signer-a", "alice", "ok"),
+        ("sign", "signer-a", "bob", "skipped"),
+        ("finalize", "fin", None, "ok"),
+        ("extract", "fin", None, "ok"),
+    ]
+    assert [hop.get("note") for hop in case["hops"]] == [None, None, "resolved-early", None,
+                                                         None, None, None, None]
+    assert case["hops"][3]["operation"] == "sp-resolve"
+    assert case["hops"][5]["reason"] == "signed while resolving early"
+    assert case["hops"][5]["artifact"] is None
+    assert case["final"]["receivers"][0]["found"] == 2
+
+
+def test_contributor_that_signs_without_resolving_is_an_invariant_violation(run):
+    case = run(TWO.replace("resolver: bob", "resolver: coordinator"),
+               faults={"signer-a": "sp-contribute:sign-early"})
+    assert case["status"] == "finding"
+    [finding] = case["findings"]
+    assert (finding["class"], finding["provider"], finding["role"], finding["hop"]) == (
+        "invariant-violation", "signer-a", "contribute", 3)
+    assert "added a signature during the contribute phase" in finding["reason"]
+    assert "note" not in case["hops"][2]
+    assert [hop["status"] for hop in case["hops"][3:]] == ["skipped"] * 5
+
+
 def test_coordinator_without_resolve_skips_the_confirmation(run):
     case = run(ONE_GLOBAL, ops={"coord": "hello,sp-create"})
     assert case["status"] == "clean"

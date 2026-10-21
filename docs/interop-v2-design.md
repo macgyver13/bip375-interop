@@ -241,6 +241,8 @@ provider claiming `judge` (or the case's list) and records votes. A provider err
 hop records `provider-error` and stops the case (later hops `skipped`). An invariant
 failure records `invariant-violation` naming the hop's provider and stops the case.
 
+A contribute hop whose diff adds the script of a silent payment output has resolved early (a device holding every input's share can resolve and sign in one call): it is checked as `resolve-sign`, judged at stage `resolve`, and noted `resolved-early`. The coordinator's resolve then runs as a `confirm`, and that participant's sign hop is skipped as `signed while resolving early` once its owned inputs carry signatures.
+
 Artifacts: `<artifacts_dir>/<case id>/NN-<role>-<provider>.psbt`, `.diff.json`,
 `.votes.json`, `prevouts.json`, `final.tx`, `case.yaml`, `case.json` (the CaseResult).
 
