@@ -67,6 +67,10 @@ class WorkerClient:
         self._stderr_tail_lines: list[str] = []
         self._stdout_buffer = b""
 
+    @property
+    def running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
     def start(
         self,
         suite: str,

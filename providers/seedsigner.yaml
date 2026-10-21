@@ -7,5 +7,6 @@ checkout: seedsigner
 launch:
   python: harness
   module: sp_interop.providers.seedsigner
-roles: [contribute, resolve, sign, spend]
-features: [per-input-share, sighash-default, bip376]
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
+roles: [resolve]
+features: [global-share, sighash-default]
