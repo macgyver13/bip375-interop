@@ -1,0 +1,28 @@
+# Generated from scenarios/bip375-seedsigner-single.yaml by sp_interop.pinned. Do not edit by hand.
+id: bip375-seedsigner-single
+seed: 1597673922
+suite: bip375
+network: regtest
+participants:
+- name: seedsigner-a
+  provider: seedsigner
+  seed_id: test-a
+coordinator: btclib
+resolver: seedsigner-a
+finalizer: spdk
+extractor: spdk
+receivers:
+- spdk
+- btclib
+judges: all
+contribution_mode: global
+inputs:
+- owner: seedsigner-a
+  type: p2wpkh
+  amount_sat: 100000
+  sighash: all
+outputs:
+- type: silent-payment
+  recipient: recipient-a
+  label: null
+  amount_sat: 99000

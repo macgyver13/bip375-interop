@@ -1,0 +1,42 @@
+# Generated from scenarios/bip375-coldcard-jade-three-way.yaml by sp_interop.pinned. Do not edit by hand.
+id: bip375-coldcard-jade-three-way
+seed: 1597673922
+suite: bip375
+network: regtest
+participants:
+- name: coldcard-a
+  provider: coldcard
+  seed_id: test-a
+- name: jade-b
+  provider: jade
+  seed_id: test-b
+- name: coldcard-c
+  provider: coldcard
+  seed_id: test-c
+coordinator: btclib
+resolver: coldcard-c
+finalizer: spdk
+extractor: spdk
+receivers:
+- spdk
+- btclib
+judges: all
+contribution_mode: per-input
+inputs:
+- owner: coldcard-a
+  type: p2wpkh
+  amount_sat: 100000
+  sighash: all
+- owner: jade-b
+  type: p2tr-keypath
+  amount_sat: 110000
+  sighash: all
+- owner: coldcard-c
+  type: p2wpkh
+  amount_sat: 120000
+  sighash: all
+outputs:
+- type: silent-payment
+  recipient: recipient-a
+  label: null
+  amount_sat: 329000
