@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import secrets
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from bip375_interop.checkouts import inspect_checkout
 from bip375_interop.config import load_config
-from bip375_interop.errors import InteropError
+from bip375_interop.errors import ConfigurationError, InteropError
 
 from . import vectors as vector_tier
 from .case import CaseSpec
 from .contract import ProviderClient
 from .findings import Finding, exit_code, load_rules, match
+from .generate import coverage_gaps, pairwise
 from .hops import TX_VERIFY, judge_ids, run_case
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
 from .pool import Pool
@@ -53,8 +56,13 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("manifest", type=Path)
     gate = commands.add_parser("gate", help="pairwise rows for one provider")
     gate.add_argument("--project", required=True)
-    gate.add_argument("--budget", default="10m")
+    gate.add_argument("--budget", default="10m",
+                      help="stop starting cases after this, e.g. 90s, 10m")
     gate.add_argument("--chain", choices=("regtest",))
+    gate.add_argument("--progress-json", action="store_true")
+    gate.add_argument("--seed", type=int, default=0)
+    gate.add_argument("--dry-run", action="store_true",
+                      help="print the cases and gaps; run nothing")
     init = commands.add_parser("init", help="fetch and build kit checkouts")
     init.add_argument("--kit", action="store_true")
     compare = commands.add_parser("compare", help="diff against a published matrix")
@@ -195,6 +203,89 @@ def _case_run(args) -> int:
                       "summary": report["summary"], "exit_code": code}, indent=2))
     return code
 
+
+def _budget_seconds(text: str) -> int:
+    found = re.fullmatch(r"(\d+)([smh]?)", text)
+    if found is None:
+        raise ConfigurationError(f"budget {text!r} must look like 90s, 10m or 1h")
+    return int(found.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[found.group(2)]
+
+
+def _gate(args) -> int:
+    config = load_config(args.config)
+    if args.allow_dirty:
+        config = replace(config, allow_dirty=True)
+    registry = Registry.load(REPO_ROOT, config)
+    entry = registry.get(args.project)
+    if not entry.installed:
+        raise ConfigurationError(f"project {args.project} is not installed: {entry.reason}")
+    cases = pairwise(registry, args.project, args.seed)
+    gaps = coverage_gaps(registry, args.project, args.seed)
+    if args.dry_run:
+        print(json.dumps({"project": args.project, "seed": args.seed,
+                          "cases": [case.to_dict() for case in cases], "gaps": gaps}, indent=2))
+        return 0
+    budget = _budget_seconds(args.budget)
+    rules_path = REPO_ROOT / "findings.yaml"
+    rules = load_rules(rules_path) if rules_path.exists() else ()
+    used = []
+    for case in cases:
+        used += _case_providers(case, registry, judge_ids(case, registry))
+    used = list(dict.fromkeys(used))
+    checkouts = {}
+    for provider_id in used:
+        provider = registry.providers.get(provider_id)
+        name = provider.manifest.checkout if provider is not None and provider.installed else None
+        if name is not None and name not in checkouts:
+            state = inspect_checkout(config.checkouts[name], config.allow_dirty)
+            checkouts[name] = {"revision": state.revision, "dirty": state.dirty}
+    started = _now()
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    run_dir = config.artifact_root / "v2" / run_id
+
+    def progress(event: dict) -> None:
+        print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
+
+    emit = progress if args.progress_json else None
+    backend = backend_for(args.chain or "offline", args.config)
+    pool = Pool(registry, log_dir=run_dir / "logs")
+    began = time.monotonic()
+    done = []
+    try:
+        for case in cases:
+            if time.monotonic() - began >= budget:
+                break
+            done.append(run_case(case, registry, backend, run_dir, pool, emit))
+    finally:
+        pool.close_all()
+        backend.close()
+    not_run = [case.case_id for case in cases[len(done):]]
+    items = [item for case in done for item in case["findings"]]
+    findings = [Finding(item["class"], item["provider"], item["role"], item["hop"], item["reason"],
+                        case["id"]) for case in done for item in case["findings"]]
+    matches = match(findings, rules)
+    for item, matched in zip(items, matches):
+        item["rule"] = matched.rule.id if matched.rule is not None else None
+    code = exit_code(matches, rules, full_run=False)
+    providers = {
+        provider_id: {"installed": registry.providers[provider_id].installed,
+                      "implementation": pool.implementations.get(provider_id),
+                      "capabilities": pool.capabilities.get(provider_id),
+                      "kit": registry.providers[provider_id].manifest.kit,
+                      "missing_roles": list(pool.missing_roles.get(provider_id, ()))}
+        for provider_id in used
+    }
+    report = build_report(run_id=run_id, mode="gate", started=started, finished=_now(),
+                          backend=backend.name, profile=None, checkouts=checkouts,
+                          providers=providers, cases=done, gaps=gaps, exit_code=code)
+    report["summary"]["not_run"] = not_run
+    json_path, html_path = write_report(run_dir, report)
+    if emit is not None:
+        emit({"event": "run", "cases": len(done), "not_run": len(not_run)})
+    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
+                      "summary": report["summary"], "exit_code": code}, indent=2))
+    return code
+
 def _vectors_summary(report: dict, paths: tuple[Path, Path]) -> dict:
     return {"report": str(paths[0]), "html": str(paths[1]), "summary": report["summary"],
             "vectors": report["vectors"], "exit_code": report["exit_code"]}
@@ -258,13 +349,15 @@ def main(argv: list[str] | None = None) -> int:
         except InteropError as exc:
             print(f"sp-interop: {exc}", file=sys.stderr)
             return 2
-    if args.command not in ("providers", "case"):
+    if args.command not in ("providers", "case", "gate"):
         # Filled in by later milestones (see docs/interop-v2-design.md).
         print(f"sp-interop: {args.command}: not implemented in this milestone", file=sys.stderr)
         return 2
     try:
         if args.command == "case":
             return _case_run(args)
+        if args.command == "gate":
+            return _gate(args)
         registry = Registry.load(REPO_ROOT, load_config(args.config))
         return _providers(registry, args.json, args.hello)
     except InteropError as exc:
