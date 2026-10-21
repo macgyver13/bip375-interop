@@ -3,10 +3,13 @@
 SP_PSBTLAB_MANIFEST names a psbt-lab adapter manifest (``psbt-lab.adapters/0.1``) and
 SP_PSBTLAB_ADAPTER names the entry to run. The shim starts that adapter once,
 negotiates its ``hello``, and answers the v2 contract with ``hello`` and ``judge``
-only. A PSBT stage is judged by the operations the adapter declares: native-parse
-and inspect (a rejection carries the adapter's class and message), roundtrip (any
-field changed or dropped is a rejection that names the field), and extract on the
-finalize stage.
+only.
+
+A parser adapter cannot assert BIP-375 validity, so the bridge only votes against a
+PSBT. A native-parse or inspect rejection rejects, with the adapter's class and message.
+A roundtrip that changes or drops a field rejects, and the reason names the field. A
+known behaviour (interop_lab KNOWN_FINDINGS) rejects with its label in the reason. A
+roundtrip that only adds fields, and a clean parse, are n/a.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from bip375_interop.errors import InteropError
-from bip375_interop.interop_lab import KNOWN_FINDINGS, _known_roundtrip_change
+from bip375_interop.interop_lab import KNOWN_FINDINGS, _known_roundtrip_change, _unresolved
 from bip375_interop.psbt_maps import FieldChange, semantic_diff
 
 from ..contract import serve
@@ -38,6 +41,8 @@ PSBT_STAGES = ("create", "contribute", "resolve", "sign", "finalize")
 DIFF_LIST_LIMIT = 5
 # An unfinalized PSBT is not an extraction failure: extraction simply does not apply to it.
 NOT_FINALIZED = "extract.not_finalized"
+LIBWALLY_UNRESOLVED = "libwally-rejects-unresolved"
+NO_SEMANTIC_CHECK = "parses and roundtrips; no BIP-375 semantic check"
 
 
 class AdapterCrash(Exception):
@@ -186,6 +191,13 @@ def _describe(change: FieldChange, kind: str) -> str:
     return f"{where} {change.field} {kind}"
 
 
+def _listing(changes: list[tuple[FieldChange, str]]) -> str:
+    text = "; ".join(_describe(change, kind) for change, kind in changes[:DIFF_LIST_LIMIT])
+    if len(changes) > DIFF_LIST_LIMIT:
+        text += f"; and {len(changes) - DIFF_LIST_LIMIT} more"
+    return text
+
+
 class Bridge:
     """The judge the shim serves: one wrapped adapter, started on ``hello``."""
 
@@ -240,6 +252,8 @@ class Bridge:
         except ValueError:
             return verdict("reject", f"{self.adapter_id}: psbt is not base64")
 
+        # A parser adapter cannot assert BIP-375 validity, so a successful check is n/a.
+        # Only failures reject: a native-parse rejection, or a changed or dropped field.
         checked: list[str] = []
         for operation in ("native-parse", "inspect"):
             if operation not in self.operations:
@@ -248,17 +262,21 @@ class Bridge:
             if reply is None:
                 continue
             if reply["status"] == "rejected":
-                return verdict("reject", self._refusal(operation, reply))
+                return verdict("reject", self._native_refusal(operation, reply, raw))
             checked.append(operation)
 
+        note = None
         if "roundtrip" in self.operations:
             reply = self._run("roundtrip", {"psbt": psbt})
             if reply is not None and reply["status"] == "rejected":
                 return verdict("reject", self._refusal("roundtrip", reply))
             if reply is not None:
-                changed = self._roundtrip_change(raw, reply.get("output") or {})
-                if changed is not None:
-                    return verdict("reject", changed)
+                outcome = self._roundtrip_verdict(raw, reply.get("output") or {})
+                if outcome is not None:
+                    kind, reason = outcome
+                    if kind == "reject":
+                        return verdict("reject", reason)
+                    note = reason
                 checked.append("roundtrip")
 
         if stage == "finalize" and "extract" in self.operations:
@@ -268,9 +286,11 @@ class Bridge:
             elif reply is not None and (reply.get("error") or {}).get("class") != NOT_FINALIZED:
                 return verdict("reject", self._refusal("extract", reply))
 
+        if note is not None:
+            return verdict("n/a", note)
         if not checked:
             return verdict("n/a", f"{self.adapter_id} declares no operation that checks stage {stage}")
-        return verdict("accept", f"{self.adapter_id}: {', '.join(checked)} ok")
+        return verdict("n/a", NO_SEMANTIC_CHECK)
 
     def _call(self, operation: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         if self.adapter is None:
@@ -291,8 +311,19 @@ class Bridge:
         error = reply.get("error") or {}
         return f"{self.adapter_id}: {operation} rejected with {error.get('class')}: {error.get('message')}"
 
-    def _roundtrip_change(self, before: bytes, output: Mapping[str, Any]) -> str | None:
-        """A reject reason naming every changed or dropped field, or None when the PSBT survived intact."""
+    def _native_refusal(self, operation: str, reply: Mapping[str, Any], raw: bytes) -> str:
+        reason = self._refusal(operation, reply)
+        # Same allowance as interop_lab: libwally refuses PSBTs with unresolved silent payment outputs.
+        if operation == "native-parse" and self.adapter_id == "libwally" and _unresolved(raw):
+            reason += f" (known behaviour {LIBWALLY_UNRESOLVED})"
+        return reason
+
+    def _roundtrip_verdict(self, before: bytes, output: Mapping[str, Any]) -> tuple[str, str] | None:
+        """None when the PSBT survived intact, else ("reject" | "n/a", reason).
+
+        A changed or dropped field rejects, and a known behaviour rejects with its label.
+        Added fields alone are n/a: the reason names them.
+        """
 
         try:
             after = base64.b64decode(output.get("psbt") or "", validate=True)
@@ -300,19 +331,21 @@ class Bridge:
         except (ValueError, InteropError) as exc:
             # The harness parser is stricter than some adapters (BIP-375 field sizes), so a
             # PSBT it cannot read is a rejection, not a crash of the shim.
-            return f"{self.adapter_id}: roundtrip cannot be compared: {exc}"
-        changes = [(change, "added") for change in diff.added]
-        changes += [(change, "removed") for change in diff.removed]
-        changes += [(change, "modified") for change in diff.modified]
-        if not changes:
+            return "reject", f"{self.adapter_id}: roundtrip cannot be compared: {exc}"
+        if not (diff.added or diff.removed or diff.modified):
             return None
-        listing = "; ".join(_describe(change, kind) for change, kind in changes[:DIFF_LIST_LIMIT])
-        if len(changes) > DIFF_LIST_LIMIT:
-            listing += f"; and {len(changes) - DIFF_LIST_LIMIT} more"
+        all_changes = [(c, "added") for c in diff.added] + [(c, "removed") for c in diff.removed] \
+            + [(c, "modified") for c in diff.modified]
         known = _known_roundtrip_change(self.adapter_id, before, after)
-        note = (f"known behaviour {known}" if known in KNOWN_FINDINGS
-                else "not a known roundtrip change")
-        return f"{self.adapter_id}: roundtrip changed {listing} ({note})"
+        if known in KNOWN_FINDINGS:
+            return "reject", (f"{self.adapter_id}: roundtrip changed {_listing(all_changes)} "
+                              f"(known behaviour {known})")
+        if diff.removed or diff.modified:
+            changed = [(c, k) for c, k in all_changes if k != "added"]
+            return "reject", (f"{self.adapter_id}: roundtrip changed {_listing(changed)}; "
+                              "not a known roundtrip change")
+        return "n/a", (f"{self.adapter_id}: roundtrip changed {_listing(all_changes)}; "
+                       "no BIP-375 semantic check")
 
 
 def main() -> None:

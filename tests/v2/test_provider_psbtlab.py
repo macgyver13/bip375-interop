@@ -104,12 +104,29 @@ def test_hello_reports_an_adapter_missing_from_its_manifest(tmp_path):
     assert "does not declare adapter 'missing'" in result.error["message"]
 
 
-def test_accepts_a_psbt_the_adapter_parses_and_roundtrips(bridge):
+def test_a_clean_parse_and_roundtrip_is_not_a_bip375_verdict(bridge):
     client = bridge()
     result = client.call("judge", {"stage": "contribute", "psbt": encoded(psbt())})
     assert result.ok, result.error
-    assert result.output == {"verdict": "accept",
-                             "reason": "fake-wallet: native-parse, roundtrip ok"}
+    assert result.output == {"verdict": "n/a",
+                             "reason": "parses and roundtrips; no BIP-375 semantic check"}
+
+
+def test_added_fields_are_not_a_reject_and_are_named(bridge):
+    client = bridge(mode="add-empty-script")
+    result = client.call("judge", {"stage": "resolve", "psbt": encoded(psbt(unresolved=True))})
+    assert result.ok, result.error
+    assert result.output["verdict"] == "n/a"
+    assert "output 0 script added" in result.output["reason"]
+    assert "no BIP-375 semantic check" in result.output["reason"]
+
+
+def test_libwally_refusing_unresolved_outputs_carries_the_known_label(bridge):
+    client = bridge(adapter_id="libwally", mode="reject-unresolved")
+    result = client.call("judge", {"stage": "resolve", "psbt": encoded(psbt(unresolved=True))})
+    assert result.ok, result.error
+    assert result.output["verdict"] == "reject"
+    assert result.output["reason"].endswith("(known behaviour libwally-rejects-unresolved)")
 
 
 def test_native_parse_rejection_carries_the_adapter_class_and_message(bridge):
@@ -145,7 +162,8 @@ def test_finalize_stage_skips_extraction_of_an_unfinalized_psbt(bridge):
     client = bridge()
     result = client.call("judge", {"stage": "finalize", "psbt": encoded(psbt())})
     assert result.ok, result.error
-    assert result.output == {"verdict": "accept", "reason": "fake-wallet: native-parse, roundtrip ok"}
+    assert result.output == {"verdict": "n/a",
+                             "reason": "parses and roundtrips; no BIP-375 semantic check"}
 
 
 def test_finalize_stage_rejects_a_real_extraction_failure(bridge):
@@ -169,6 +187,6 @@ def test_a_psbt_the_harness_cannot_read_is_a_roundtrip_rejection_not_a_crash():
     from sp_interop.providers.psbtlab import Bridge
 
     unreadable = b"psbt\xff\x00"
-    reason = Bridge({})._roundtrip_change(unreadable, {"psbt": encoded(unreadable)})
-    assert reason is not None
+    verdict_kind, reason = Bridge({})._roundtrip_verdict(unreadable, {"psbt": encoded(unreadable)})
+    assert verdict_kind == "reject"
     assert reason.startswith(": roundtrip cannot be compared: ")

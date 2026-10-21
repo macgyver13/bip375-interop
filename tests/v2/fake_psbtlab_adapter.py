@@ -2,10 +2,12 @@
 
 Declares native-parse, roundtrip and extract. Native-parse rejects bytes without the
 PSBT magic. Extract always reports extract.not_finalized, or extract.failed when the mode
-is extract-failed. FAKE_PSBTLAB_MODE picks a roundtrip fault:
+is extract-failed. FAKE_PSBTLAB_MODE picks a fault:
 
-  drop-tx-modifiable  drops the global tx_modifiable field
-  add-empty-script    adds an empty script to outputs that carry only silent payment info
+  drop-tx-modifiable  roundtrip drops the global tx_modifiable field
+  add-empty-script    roundtrip adds an empty script to outputs that carry only silent payment info
+  reject-unresolved   native-parse refuses outputs that carry silent payment info without a script
+  extract-failed      extract reports extract.failed instead of extract.not_finalized
 """
 
 import base64
@@ -58,6 +60,11 @@ def handle(request):
         return reply(request_id, "rejected", {"class": "psbt.native_parse_failed",
                                               "message": "fake parser rejected the bytes"})
     if operation == "native-parse":
+        unresolved = any(out.get(b"\x09") is not None and out.get(b"\x04") is None
+                         for out in parse_psbt(raw).outputs)
+        if os.environ.get("FAKE_PSBTLAB_MODE") == "reject-unresolved" and unresolved:
+            return reply(request_id, "rejected", {"class": "psbt.native_parse_failed",
+                                                  "message": "fake parser refuses unresolved outputs"})
         return reply(request_id, "ok", {"nativeParser": "fake-wallet"})
     if operation == "extract":
         failed = os.environ.get("FAKE_PSBTLAB_MODE") == "extract-failed"
