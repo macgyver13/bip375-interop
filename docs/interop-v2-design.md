@@ -139,7 +139,7 @@ repo (sparrow's coordinator jar). A declared role missing from
 ## Case spec (`case.py`)
 
 ```yaml
-id: pw-001                       # optional; default "c-" + first 10 hex of canonical sha256
+id: pairwise-1                    # optional; default "c-" + first 10 hex of canonical sha256
 seed: 0x5f3a91c2
 suite: bip375                    # bip375 | bip376 (M4)
 network: regtest
@@ -280,7 +280,8 @@ Classes: `judge-split`, `all-judges-reject`, `provider-error`, `invariant-violat
 `consensus-reject`, `receiver-miss`, `spend-fail`. A `judge-split` is attributed to the
 hop's provider. `Finding(cls, provider, role, hop, reason, case_id)`.
 Rules file `findings.yaml`: `rules: [{id, class, provider (fnmatch), role, reason (regex),
-status: known|upstream-reported|wontfix, reference}]`. Exit code: 0 when every finding
+status: known|upstream-reported|wontfix, reference, title, detail}]` (`title` and `detail`
+optional: the plain-language name and sentence the report overview shows). Exit code: 0 when every finding
 matches a rule, 1 when any does not or a rule's finding disappeared in a full run
 (reported `FIXED`), 2 for setup failure (missing kit, bad spec).
 
@@ -289,10 +290,10 @@ matches a rule, 1 when any does not or a rule's finding disappeared in a full ru
 `schema: "sp-interop.report/1"`:
 
 ```
-{schema, run_id, mode, started, finished, backend, profile,
+{schema, run_id, mode, mode_label, started, finished, backend, profile,
  checkouts: {name: {revision, dirty}},
  providers: {id: {installed, implementation, capabilities, kit}},
- cases: [{id, seed, spec, status: clean|finding|error,
+ cases: [{id, label, seed, spec, status: clean|finding|error,
           hops: [{n, role, operation, provider, status, artifact,
                   invariants: {ok, failures: [str]},
                   votes: [{judge, verdict, reason}]}],
@@ -301,7 +302,44 @@ matches a rule, 1 when any does not or a rule's finding disappeared in a full ru
           findings: [{class, provider, role, hop, reason, rule}]}],
  coverage: {gaps: [{provider, reason, would_add?, roles?}]},   # would_add: pairwise case count
                                                                # (gate, fuzz); roles: vector tier
- summary: {cases, clean, known, unmatched, errors}, exit_code}
+ summary: {cases, clean, known, unmatched, errors}, exit_code,
+ overview: {...}}
+```
+
+`mode_label`: Single case (case), Project gate (pairwise) (gate), BIP-375 vectors
+(vectors), Random fuzz (fuzz), Replay (replay). A case `label` is one line from its spec
+(`btclib creates · coldcard resolves and signs · spdk finalizes and extracts · 1 input
+→ 1 silent payment`, with `· <provider> spends` when a spend block exists) or, for vector
+and workflow cases, `BIP-375 valid vector 7: <description>` and `Workflow 1 step 3: <step>`.
+
+`overview` is built by `build_overview(report, rules)` for every mode and is what the HTML
+header and the GUI read first:
+
+```
+overview: {
+  verdict: explained | new,               # new when any finding has no rule
+  cases: {total, clean, known, stopped, new},
+      # one bucket per case: new if any unmatched finding; else stopped if status error;
+      # else known if any finding; else clean
+  ground_truth: {script_valid, script_total, found, found_expected, stopped, spent,
+                 spend_attempted, mempool, mined, regtest_cases},
+      # script_total: cases that reached a final tx check; found/found_expected: summed over
+      # receivers with expected > 0; stopped: cases with no final tx; spend_*: from
+      # final.spend (attempted when the verdict is not n/a); mempool/mined: true counts
+  causes: [{key, status: new|known|upstream-reported|wontfix, stops_cases, title, detail,
+            rule: str|null, cases: [case id], findings: int,
+            where: [{provider, role, count}]}],
+      # sorted new first, then by case count. key is the rule id when matched; else
+      # class|dissenter|normalized reason, the dissenter being the judge in a "X rejects" or
+      # "X accepts" reason and the provider otherwise. Normalized: the leading "<case>: "
+      # stripped, digits after "input " or "output " replaced by N, truncated to 80.
+      # title/detail come from the rule; a new cause is "<judge> rejects <provider> <role>
+      # output" or "<provider> <class> at <role>", with the normalized reason as detail.
+  grid: {roles: [create, contribute, resolve, sign, finalize, extract, spend],
+         rows: [{provider, cells: [{role, kind: none|clean|known|stopped|new, count}]}]},
+      # a row per provider that played a hop; kind none if it never played that role,
+      # else the worst finding kind at that role (new > stopped > known > clean)
+}
 ```
 
 Written to `artifacts/v2/<run_id>/report.json` and `report.html` (self-contained, dark

@@ -219,7 +219,7 @@ def _case_run(args) -> int:
     }
     report = build_report(run_id=run_id, mode="case", started=started, finished=_now(),
                           backend=backend.name, profile=None, checkouts=checkouts,
-                          providers=providers, cases=[case], exit_code=code)
+                          providers=providers, cases=[case], exit_code=code, rules=rules)
     json_path, html_path = write_report(run_dir, report)
     print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
                       "case": case["id"], "status": case["status"],
@@ -300,7 +300,7 @@ def _gate(args) -> int:
     }
     report = build_report(run_id=run_id, mode="gate", started=started, finished=_now(),
                           backend=backend.name, profile=None, checkouts=checkouts,
-                          providers=providers, cases=done, gaps=gaps, exit_code=code)
+                          providers=providers, cases=done, gaps=gaps, exit_code=code, rules=rules)
     report["summary"]["not_run"] = not_run
     json_path, html_path = write_report(run_dir, report)
     if emit is not None:
@@ -417,7 +417,7 @@ def _fuzz(args) -> int:
     report = build_report(run_id=run_id, mode="fuzz", started=started, finished=_now(),
                           backend=_backend_label(done), profile=None, checkouts=checkouts,
                           providers=_providers_section(registry, pool, dict.fromkeys(used)),
-                          cases=done, exit_code=code)
+                          cases=done, exit_code=code, rules=rules)
     report["fuzz"] = {"seed": args.seed, "budget": args.budget, "max_cases": args.max_cases,
                       "regtest_sample": sample, "stopped": stopped}
     json_path, html_path = write_report(run_dir, report)
@@ -465,7 +465,7 @@ def _replay(args) -> int:
     report = build_report(run_id=run_id, mode="replay", started=started, finished=_now(),
                           backend=chain, profile=None, checkouts=checkouts,
                           providers=_providers_section(registry, pool, used), cases=[case],
-                          exit_code=code)
+                          exit_code=code, rules=rules)
     report["replay_of"] = {"run_id": source["run_id"], "case": args.case}
     json_path, html_path = write_report(run_dir, report)
     print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),

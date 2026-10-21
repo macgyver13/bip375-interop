@@ -6,45 +6,61 @@ rules:
     role: finalize
     reason: "caravan rejects.*Point is not on curve"
     status: known
-    reference: src/bip375_interop/adapters/caravan.py notes Caravan's finalization is unimplemented; its parser rejects the pruned finalized PSBT
+    title: "Caravan misreads a pubkey from final witnesses"
+    detail: "Caravan's @caravan/psbt scans every 33-byte window of a final witness for a pubkey and asserts each is a valid point; signature bytes make it throw 'Point is not on curve'."
+    reference: packages/caravan-psbt/src/psbtv2/psbtv2.ts getFinalScriptWitnessPubkeys and silentpayment.ts getSilentPaymentPubkeyFromInputDescriptor (assertValidCompressedPoint)
   - id: btclib-sighash-default-pre-0.1.4
     class: judge-split
     reason: "btclib rejects.*sig hash type 0, where a psbt with a silent payment output requires SIGHASH_ALL"
     status: known
+    title: "btclib rejects SIGHASH_DEFAULT beside a silent payment output"
+    detail: "A PSBT with a silent payment output requires SIGHASH_ALL. btclib applies that rule from before BIP-375 0.1.4, so it rejects an input with sighash type 0."
     reference: docs/runbook.md, btclib-wallet applies the SIGHASH_ALL rule from before BIP-375 0.1.4
   - id: btclib-refuses-cosigning-with-sighash-default
     class: provider-error
     provider: btclib
     reason: "(signer|extract)-refused: input \\d+: sig hash type 0, where a psbt with a silent payment output requires SIGHASH_ALL"
     status: known
+    title: "btclib-wallet will not co-sign beside a SIGHASH_DEFAULT input"
+    detail: "btclib-wallet refuses to sign its own SIGHASH_ALL input when any other input in the PSBT uses SIGHASH_DEFAULT."
     reference: same root cause as btclib-sighash-default-pre-0.1.4; btclib-wallet refuses to sign its own SIGHASH_ALL input when any other input uses SIGHASH_DEFAULT
   - id: libwally-rejects-unresolved
     class: judge-split
     provider: psbtlab-libwally
     reason: "known behaviour libwally-rejects-unresolved"
     status: known
+    title: "libwally rejects a PSBT with unresolved outputs"
+    detail: "libwally's native parser refuses a PSBT whose silent payment outputs are still unresolved. The harness allows this as known native behaviour."
     reference: src/bip375_interop/interop_lab.py (libwally-rejects-unresolved, the native-parse allowance); interop-lab/README.md
   - id: libwally-drops-zero-tx-modifiable
     class: judge-split
     provider: psbtlab-libwally
     reason: "known behaviour libwally-drops-zero-tx-modifiable"
     status: known
+    title: "libwally drops the zero tx modifiable flags"
+    detail: "A parse and re-serialize round trip through libwally drops the transaction modifiable flags when they are zero. The harness counts this as a known change."
     reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
   - id: libwally-drops-taproot-sighash-all
     class: judge-split
     provider: psbtlab-libwally
     reason: "known behaviour libwally-drops-taproot-sighash-all"
     status: known
+    title: "libwally drops SIGHASH_ALL on taproot inputs"
+    detail: "A round trip through libwally loses the SIGHASH_ALL sighash type on taproot inputs. The harness counts this as a known change."
     reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
   - id: libwally-drops-taproot-sighash-default
     class: judge-split
     provider: psbtlab-libwally
     reason: "known behaviour libwally-drops-taproot-sighash-default"
     status: known
+    title: "libwally drops SIGHASH_DEFAULT on taproot inputs"
+    detail: "A round trip through libwally loses the SIGHASH_DEFAULT sighash type on taproot inputs. The harness counts this as a known change."
     reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
   - id: rust-psbt-v2-adds-empty-script
     class: judge-split
     provider: psbtlab-rust-psbt-v2
     reason: "known behaviour rust-psbt-v2-adds-empty-script"
     status: known
+    title: "rust-psbt v2 adds an empty script on round trip"
+    detail: "A PSBTv2 round trip through rust-psbt adds an empty script field. The harness counts this as a known change."
     reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md

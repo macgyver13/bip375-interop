@@ -17,7 +17,7 @@ CLASSES = (
     "consensus-reject", "receiver-miss", "spend-fail",
 )
 RULE_STATUSES = ("known", "upstream-reported", "wontfix")
-_RULE_FIELDS = {"id", "class", "provider", "role", "reason", "status", "reference"}
+_RULE_FIELDS = {"id", "class", "provider", "role", "reason", "status", "reference", "title", "detail"}
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,8 @@ class Rule:
     role: str | None = None            # None matches every role
     reason: str | None = None          # regex searched in the finding's reason
     reference: str | None = None
+    title: str | None = None           # plain-language name for the report overview
+    detail: str | None = None          # what the finding is, in a sentence or two
 
     def matches(self, finding: Finding) -> bool:
         return (
@@ -89,7 +91,8 @@ def _rule(path: Path, n: int, item: Any) -> Rule:
         except (re.error, TypeError) as exc:
             raise ConfigurationError(f"{where}.reason: invalid regex: {exc}") from exc
     return Rule(item["id"], item["class"], item["status"], str(item.get("provider", "*")),
-                item.get("role"), reason, item.get("reference"))
+                item.get("role"), reason, item.get("reference"), item.get("title"),
+                item.get("detail"))
 
 
 def match(findings: Iterable[Finding], rules: Sequence[Rule]) -> tuple[Match, ...]:
