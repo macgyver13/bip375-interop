@@ -1,6 +1,6 @@
 id: caravan
-name: Caravan
-kind: app
+name: Caravan / @caravan/psbt
+kind: library
 kit: false
 checkout: caravan
 launch:

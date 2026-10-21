@@ -130,7 +130,7 @@ Initial providers:
 | SeedSigner | contribute, resolve, sign (sole owner), spend-sp |
 | btclib-wallet | create, contribute, resolve, sign, finalize, extract, judge, receive |
 | SPDK / rust-psbt | create, resolve, finalize, extract, judge, receive |
-| Caravan | create, resolve, judge |
+| Caravan / @caravan/psbt | create, resolve, judge |
 | Sparrow / Drongo | create, resolve |
 | embit | judge |
 | BIP-375 reference validator | judge |

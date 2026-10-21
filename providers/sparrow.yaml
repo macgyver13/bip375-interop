@@ -1,6 +1,6 @@
 id: sparrow
 name: Sparrow / Drongo
-kind: app
+kind: library
 kit: false
 checkout: sparrow
 launch:
