@@ -9,6 +9,7 @@ use url::Url;
 
 mod v2;
 mod v2_cases;
+mod v2_overview;
 mod v2_providers;
 mod v2_report;
 
