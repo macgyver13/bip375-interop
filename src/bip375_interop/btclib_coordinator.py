@@ -49,6 +49,14 @@ def create_psbt(manifest: dict) -> Psbt:
             path = d.get("path", [0])
             hd_key_paths[pk] = BIP32KeyOrigin(fp, path)
 
+        # BIP-371 key origins are keyed by x-only key and carry no leaf hashes
+        taproot_hd_key_paths: dict[bytes, tuple[list[bytes], BIP32KeyOrigin]] = {}
+        for d in inp.get("taproot_bip32_derivations", []):
+            pk = bytes.fromhex(d["pubkey_hex"])[-32:]
+            fp = bytes.fromhex(d.get("master_fingerprint_hex", "00000000"))
+            path = d.get("path", [0])
+            taproot_hd_key_paths[pk] = ([], BIP32KeyOrigin(fp, path))
+
         taproot_internal_key = (
             bytes.fromhex(inp["taproot_internal_key_hex"])
             if "taproot_internal_key_hex" in inp
@@ -64,6 +72,7 @@ def create_psbt(manifest: dict) -> Psbt:
                 witness_utxo=witness_utxo,
                 sequence=sequence,
                 hd_key_paths=hd_key_paths,
+                taproot_hd_key_paths=taproot_hd_key_paths,
                 taproot_internal_key=taproot_internal_key,
                 sig_hash_type=sig_hash_type,
             )

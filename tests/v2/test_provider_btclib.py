@@ -85,3 +85,43 @@ def test_coordinator_resolve_needs_no_seed(start_provider):
     assert result.ok, result.error
     resolved = parse_psbt(base64.b64decode(result.output["psbt"]))
     assert resolved.outputs[0].get(b"\x04").startswith(b"\x51\x20")
+
+
+P2TR_SINGLE = """
+seed: 7
+participants:
+  - {name: taproot-a, provider: coldcard, seed_id: test-a}
+coordinator: btclib
+finalizer: spdk
+extractor: spdk
+inputs:
+  - {owner: taproot-a, type: p2tr-keypath, amount_sat: 60000, sighash: default}
+outputs:
+  - {type: silent-payment, recipient: recipient-a, amount_sat: 59000}
+"""
+
+
+def test_create_keeps_taproot_key_origin(start_provider):
+    from embit.silent_payments import SilentPaymentsPSBT
+
+    from bip375_interop.coordinator import assert_created_inputs
+    from sp_interop.case import CaseSpec
+    from sp_interop.coordination import build_manifest
+    from sp_interop.prevouts import OfflineBackend
+    from sp_interop.wallets import input_key
+
+    client = start_provider("btclib")
+    spec = CaseSpec.from_yaml(P2TR_SINGLE)
+    manifest = build_manifest(spec, OfflineBackend().fund(spec))
+    result = client.call("sp-create", {"manifest": manifest})
+    assert result.ok, result.error
+    raw = base64.b64decode(result.output["psbt"])
+    assert_created_inputs(manifest, raw)
+
+    key = input_key("test-a", "p2tr-keypath", 0)
+    origins = SilentPaymentsPSBT.parse(raw).inputs[0].taproot_bip32_derivations
+    ((pubkey, (leaves, origin)),) = origins.items()
+    assert pubkey.xonly() == key.pubkey[1:]
+    assert leaves == []
+    assert origin.fingerprint == key.fingerprint
+    assert list(origin.derivation) == list(key.path)
