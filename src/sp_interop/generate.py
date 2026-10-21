@@ -26,10 +26,10 @@ from .roles import Role
 DIMENSIONS = (
     "coordinator", "participants", "signer-1", "signer-2", "resolver", "mode",
     "input-1-type", "input-1-sighash", "input-2-type", "input-2-sighash",
-    "outputs", "finalizer", "extractor",
+    "outputs", "finalizer", "extractor", "spend",
 )
 # Dimensions holding a provider id: a row plays the focus provider when one of them is it.
-PROVIDER_DIMENSIONS = ("coordinator", "signer-1", "signer-2", "finalizer", "extractor")
+PROVIDER_DIMENSIONS = ("coordinator", "signer-1", "signer-2", "finalizer", "extractor", "spend")
 PARTICIPANT_COUNTS = (1, 2)
 RESOLVERS = ("last", "first", "coordinator")
 MODES = ("per-input", "global")
@@ -57,6 +57,7 @@ class Catalog:
     finalizers: tuple[str, ...]
     extractors: tuple[str, ...]
     receivers: tuple[str, ...]
+    spenders: tuple[str, ...]
 
     @classmethod
     def of(cls, registry: Registry) -> "Catalog":
@@ -65,9 +66,10 @@ class Catalog:
         def claiming(*roles: Role) -> tuple[str, ...]:
             return tuple(sorted(pid for pid, m in manifests.items() if set(roles) & set(m.roles)))
 
+        spenders = tuple(pid for pid in claiming(Role.SPEND) if "bip376" in manifests[pid].features)
         return cls(manifests, claiming(Role.CREATE),
                    claiming(Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN),
-                   claiming(Role.FINALIZE), claiming(Role.EXTRACT), claiming(Role.RECEIVE))
+                   claiming(Role.FINALIZE), claiming(Role.EXTRACT), claiming(Role.RECEIVE), spenders)
 
     def claims(self, provider: str, *roles: Role) -> bool:
         return set(roles) <= set(self.manifests[provider].roles)
@@ -94,6 +96,7 @@ def _axes(catalog: Catalog, count: int) -> list[tuple[str, tuple[Any, ...]]]:
         "outputs": OUTPUT_SHAPES,
         "finalizer": catalog.finalizers,
         "extractor": catalog.extractors,
+        "spend": ("none", *catalog.spenders),
     }
     return [(name, values[name]) for name in DIMENSIONS]
 
@@ -140,6 +143,9 @@ def reject_reasons(row: Row, catalog: Catalog) -> list[str]:
         reasons.append("label-recipient")
     if row["outputs"] == "sp-2" and not catalog.has(row["coordinator"], "multi-recipient"):
         reasons.append("multi-recipient")
+    if row["spend"] != "none" and not any(item["type"] == "silent-payment"
+                                          for item in _outputs(row["outputs"], INPUT_AMOUNT)):
+        reasons.append("spend-output")
     if not reasons:
         # Building the plan needs a valid case, so only rows the checks above keep get here.
         scheduled = _scheduled(row, catalog)
@@ -233,6 +239,12 @@ def _outputs(shape: str, budget: int) -> list[dict[str, Any]]:
 def _spec(case_id: str, row: Row, catalog: Catalog, seed: int) -> CaseSpec:
     count = row["participants"]
     resolver = {"first": NAMES[0], "last": NAMES[count - 1], "coordinator": "coordinator"}
+    outputs = _outputs(row["outputs"], INPUT_AMOUNT * count - FEE)
+    # Spending the smallest silent payment output, less a fee, keeps every found output spendable.
+    spend = None
+    if row["spend"] != "none":
+        smallest = min(item["amount_sat"] for item in outputs if item["type"] == "silent-payment")
+        spend = {"provider": row["spend"], "outputs": [{"type": "p2wpkh", "amount_sat": smallest - FEE}]}
     return CaseSpec.from_dict({
         "id": case_id,
         "seed": seed,
@@ -247,7 +259,8 @@ def _spec(case_id: str, row: Row, catalog: Catalog, seed: int) -> CaseSpec:
         "inputs": [{"owner": NAMES[n], "type": row[f"input-{n + 1}-type"],
                     "amount_sat": INPUT_AMOUNT, "sighash": row[f"input-{n + 1}-sighash"]}
                    for n in range(count)],
-        "outputs": _outputs(row["outputs"], INPUT_AMOUNT * count - FEE),
+        "outputs": outputs,
+        "spend": spend,
     })
 
 

@@ -14,7 +14,8 @@ PROVIDERS = {
     "btc": (["create", "contribute", "resolve", "sign", "finalize", "extract", "judge", "receive"],
             FULL + ["resolve-signs"], True),
     "cold": (["contribute", "resolve", "sign", "spend"],
-             ["global-share", "per-input-share", "co-owner", "sighash-default", "resolve-signs"], True),
+             ["global-share", "per-input-share", "co-owner", "sighash-default", "resolve-signs",
+              "bip376"], True),
     "seed": (["contribute", "resolve", "sign"], ["per-input-share", "sighash-default", "resolve-signs"],
              True),
     "spdk": (["create", "resolve", "finalize", "extract", "judge", "receive"], FULL, True),
@@ -99,7 +100,7 @@ BASE = {
     "coordinator": "btc", "participants": 1, "signer-1": "cold", "signer-2": None,
     "resolver": "last", "mode": "per-input", "input-1-type": "p2wpkh", "input-1-sighash": "all",
     "input-2-type": None, "input-2-sighash": None, "outputs": "sp-1", "finalizer": "btc",
-    "extractor": "btc",
+    "extractor": "btc", "spend": "none",
 }
 RESOLVE_ONLY = (["resolve"], ["global-share", "sighash-default", "resolve-signs"], True)
 SMALL = {
@@ -191,3 +192,31 @@ def test_a_keyless_coordinator_never_resolves_as_a_participant(tmp_path):
     rows = gen.valid_rows(registry(tmp_path))
     assert not any(row[f"signer-{n}"] == "spdk"
                    for row in rows for n in range(1, row["participants"] + 1))
+
+
+def test_spend_dimension_values_are_none_and_installed_bip376_spenders(tmp_path):
+    catalog = gen.Catalog.of(registry(tmp_path))
+    assert catalog.spenders == ("cold",)
+    values = {row["spend"] for row in gen.valid_rows(registry(tmp_path))}
+    assert values == {"none", "cold"}
+
+
+def test_every_output_shape_can_carry_a_spend(tmp_path):
+    # Each shape pays rcpt-1 or rcpt-2, so the spend-output constraint keeps all of them today.
+    catalog = gen.Catalog.of(registry(tmp_path))
+    assert all(gen.reject_reasons({**BASE, "spend": "cold", "outputs": shape}, catalog) == []
+               for shape in gen.OUTPUT_SHAPES)
+
+
+def test_spend_cases_spend_the_smallest_silent_payment_output(tmp_path):
+    specs = [case for case in gen.pairwise(registry(tmp_path), "cold") if case.spend is not None]
+    assert specs and {case.spend.provider for case in specs} == {"cold"}
+    for case in specs:
+        smallest = min(out.amount_sat for out in case.outputs if out.type == "silent-payment")
+        assert [out.amount_sat for out in case.spend.outputs] == [smallest - gen.FEE]
+
+
+def test_focus_on_a_spender_covers_its_spend_rows(tmp_path):
+    rows = gen.covering_rows(registry(tmp_path), "cold")
+    assert any(row["spend"] == "cold" for row in rows)
+    assert all("cold" in [row[name] for name in gen.PROVIDER_DIMENSIONS] for row in rows)
