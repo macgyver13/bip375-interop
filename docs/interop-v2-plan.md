@@ -1,6 +1,18 @@
 # Silent Payments interop v2: role-based coordinator, signer, verify, finalize harness
 
-Status: plan, 2026-10-20. Not started.
+Status, 2026-10-21: M0 to M4 built on branch `interop-v2` (worktree `bip375-interop-v2`),
+based on `wallet-coordinator`. M5 (realism tier) and M6 (retire old modes, Bitcoin Core,
+MuSig2-SP) are not started. Interfaces are fixed in `docs/interop-v2-design.md`.
+
+Open items:
+- Unmatched findings left on purpose (real, need upstream triage): Caravan accepts invalid
+  vectors 06, 14, 15, 16; SPDK accepts invalid 04 and 21; btclib rejects valid-10 (derives a
+  different output script).
+- Jade is untested end to end (QEMU flash image not built on this machine).
+- `init --kit` needs `bip375-reference` pinned in a baseline lock (pinning is a manual decision).
+- BIP-376 spends create plain outputs only; spending to a silent payment output needs the
+  contribute and resolve rounds for the spend input.
+- The GUI screens are covered by render tests only; nobody has looked at them on screen.
 
 ## Goal
 
