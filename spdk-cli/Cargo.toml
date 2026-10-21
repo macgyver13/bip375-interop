@@ -17,5 +17,11 @@ path = "src/main.rs"
 # Cargo.lock (committed) fixes the rest.
 psbt = { git = "https://github.com/macgyver13/spdk.git", rev = "7df4615a63d87b1f6fab43390c92d2cbbad1a31a" }
 psbt-v2 = { git = "https://gitea.bitcoin.ninja/macgyver/rust-psbt.git", rev = "b1728695eedf84060000b693b464630ec95c920c", features = ["miniscript"] }
+# Receiver-side BIP-352 scanning for the `scan` subcommand: same spdk commit
+# as `psbt` above, which already pulls this crate in transitively.
+silentpayments = { git = "https://github.com/macgyver13/spdk.git", rev = "7df4615a63d87b1f6fab43390c92d2cbbad1a31a" }
+bitcoin = { version = "0.32.8", features = ["serde", "rand-std", "base64"] }
 secp256k1 = "0.29.0"
+hex = "0.4.3"
+serde = { version = "1.0.188", features = ["derive"] }
 serde_json = "1.0.107"
