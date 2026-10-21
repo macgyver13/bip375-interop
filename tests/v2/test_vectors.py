@@ -105,15 +105,15 @@ def test_workflow_steps_and_roles(vector_data):
     single = [None, Role.CREATE, Role.RESOLVE, Role.FINALIZE, Role.EXTRACT]
     assert roles == single * 2 + [None, Role.CREATE, Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN,
                                   Role.FINALIZE, Role.EXTRACT]
-    assert [step.id for step in steps[:5]] == ["wf1-s1", "wf1-s2", "wf1-s3", "wf1-s4", "wf1-s5"]
-    assert steps[-1].id == "wf3-s7"
+    assert [step.id for step in steps[:5]] == ["workflow1-step1", "workflow1-step2", "workflow1-step3", "workflow1-step4", "workflow1-step5"]
+    assert steps[-1].id == "workflow3-step7"
     by_id = {step.id: step for step in steps}
     wallets = vector_data["wallets"]
-    assert vectors.step_wallet(by_id["wf3-s3"], wallets) == mnemonic_for("test-a")
-    assert vectors.step_wallet(by_id["wf3-s4"], wallets) == mnemonic_for("vector-zoo")
-    assert vectors.step_needs(by_id["wf1-s3"]) == ((Role.SIGN,), ("global-share",))
-    assert vectors.step_needs(by_id["wf3-s3"]) == ((), ("per-input-share", "co-owner"))
-    assert vectors.step_needs(by_id["wf3-s5"]) == ((), ("co-owner",))
+    assert vectors.step_wallet(by_id["workflow3-step3"], wallets) == mnemonic_for("test-a")
+    assert vectors.step_wallet(by_id["workflow3-step4"], wallets) == mnemonic_for("vector-zoo")
+    assert vectors.step_needs(by_id["workflow1-step3"]) == ((Role.SIGN,), ("global-share",))
+    assert vectors.step_needs(by_id["workflow3-step3"]) == ((), ("per-input-share", "co-owner"))
+    assert vectors.step_needs(by_id["workflow3-step5"]) == ((), ("co-owner",))
 
 
 def test_manifest_from_the_updater_psbt(vector_data):
@@ -152,7 +152,7 @@ def test_judge_tier_over_installed_judges(registry, vector_path):
         assert counts["error"] == 0, judge
         assert sum(counts.values()) == 54
     by_id = {case["id"]: case for case in report["cases"]}
-    assert by_id["valid-00"]["expected"] == "not comparable"
+    assert by_id["vector-valid-0"]["expected"] == "not comparable"
     for case in report["cases"]:
         for finding in case["findings"]:
             assert finding["class"] == "judge-split"
@@ -174,30 +174,30 @@ def _results(report, provider_id):
 
 def test_btclib_role_tier(library_report):
     hops = _results(library_report, "btclib")
-    for step in ("wf1-s2", "wf2-s2", "wf3-s2"):
+    for step in ("workflow1-step2", "workflow2-step2", "workflow3-step2"):
         # The manifest always carries a sighash type and btclib adds a fallback
         # locktime; neither is in the Updater's PSBT, and the reference accepts both.
         assert hops[step]["result"] == "differs", hops[step]
         assert all(" extra = " in d for d in hops[step]["differences"])
-    assert hops["wf3-s3"]["result"] == "pass"            # contribute
-    for step in ("wf1-s3", "wf2-s3", "wf3-s4", "wf3-s5"):
+    assert hops["workflow3-step3"]["result"] == "pass"            # contribute
+    for step in ("workflow1-step3", "workflow2-step3", "workflow3-step4", "workflow3-step5"):
         # Low-R grinding may change an ECDSA signature: differs, never fail.
         assert hops[step]["result"] in ("pass", "differs"), hops[step]
-    for step in ("wf1-s4", "wf2-s4", "wf3-s6", "wf1-s5", "wf2-s5", "wf3-s7"):
+    for step in ("workflow1-step4", "workflow2-step4", "workflow3-step6", "workflow1-step5", "workflow2-step5", "workflow3-step7"):
         assert hops[step]["result"] == "pass", hops[step]
     assert library_report["vectors"]["roles"]["btclib"]["finalize"]["pass"] == 3
 
 
 def test_spdk_role_tier(library_report):
     hops = _results(library_report, "spdk")
-    for step in ("wf1-s2", "wf2-s2", "wf3-s2"):
+    for step in ("workflow1-step2", "workflow2-step2", "workflow3-step2"):
         assert hops[step]["result"] in ("pass", "differs"), hops[step]
-    for step in ("wf1-s3", "wf2-s3", "wf3-s3", "wf3-s4", "wf3-s5"):
+    for step in ("workflow1-step3", "workflow2-step3", "workflow3-step3", "workflow3-step4", "workflow3-step5"):
         assert hops[step]["result"] == "unsupported", hops[step]
-    for step in ("wf1-s4", "wf2-s4", "wf3-s6", "wf1-s5", "wf2-s5", "wf3-s7"):
+    for step in ("workflow1-step4", "workflow2-step4", "workflow3-step6", "workflow1-step5", "workflow2-step5", "workflow3-step7"):
         assert hops[step]["result"] == "pass", hops[step]
-    creator = next(case for case in library_report["cases"] if case["id"] == "wf1-s1")
-    assert creator["covered_by"] == "wf1-s2" and creator["hops"] == []
+    creator = next(case for case in library_report["cases"] if case["id"] == "workflow1-step1")
+    assert creator["covered_by"] == "workflow1-step2" and creator["hops"] == []
 
 
 def test_provider_check_on_a_judge(registry, capsys):
@@ -218,8 +218,8 @@ def test_coldcard_signer_steps(registry, vector_path):
     report = vectors.run(registry, vector_path, subjects=["coldcard"], judges=[vectors.REFERENCE])
     hops = _results(report, "coldcard")
     # Global share as the sole owner; low-R ECDSA makes the signature differ.
-    for step in ("wf1-s3", "wf2-s3"):
+    for step in ("workflow1-step3", "workflow2-step3"):
         assert hops[step]["result"] in ("pass", "differs"), hops[step]
-    assert hops["wf3-s3"]["result"] == "pass"            # contribute as test-a
-    assert hops["wf3-s4"]["result"] == "pass"            # resolve as vector-zoo
-    assert hops["wf3-s5"]["result"] in ("pass", "differs")
+    assert hops["workflow3-step3"]["result"] == "pass"            # contribute as test-a
+    assert hops["workflow3-step4"]["result"] == "pass"            # resolve as vector-zoo
+    assert hops["workflow3-step5"]["result"] in ("pass", "differs")

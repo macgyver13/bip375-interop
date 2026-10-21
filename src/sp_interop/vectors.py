@@ -127,14 +127,24 @@ def load_vectors(path: Path) -> dict:
 
 @dataclass(frozen=True)
 class Step:
-    id: str                     # "wf1-s3": workflow and step, both counted from 1
+    id: str                     # "workflow1-step3": workflow and step, both counted from 1
     workflow: str
     vector: Mapping[str, Any]
     role: Role | None           # None for a Creator step, which the create role covers
+    workflow_no: int
+    step_no: int
 
     @property
     def task(self) -> str:
         return self.vector["supplementary"]["task"]
+
+    @property
+    def label(self) -> str:
+        return f"Workflow {self.workflow_no} step {self.step_no}: {_clip(self.vector['description'])}"
+
+
+def _clip(text: str, limit: int = 80) -> str:
+    return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
 def workflow_steps(vectors: Mapping[str, Any]) -> list[Step]:
@@ -146,7 +156,8 @@ def workflow_steps(vectors: Mapping[str, Any]) -> list[Step]:
         name = vector["description"].split(":", 1)[0]
         counts[name] = counts.get(name, 0) + 1
         workflow = list(counts).index(name) + 1
-        steps.append(Step(f"wf{workflow}-s{counts[name]}", name, vector, _step_role(vector)))
+        steps.append(Step(f"workflow{workflow}-step{counts[name]}", name, vector, _step_role(vector),
+                          workflow, counts[name]))
     return steps
 
 
@@ -373,7 +384,7 @@ def split_findings(case_id: str, votes: Sequence[Mapping[str, Any]], expected: s
 
 def judge_case(kind: str, index: int, vector: Mapping[str, Any], pool: Pool,
                judges: Sequence[str]) -> tuple[dict, list[Finding]]:
-    case_id = f"{kind}-{index:02d}"
+    case_id = f"vector-{kind}-{index}"
     task = vector["supplementary"]["task"]
     stage = "finalize" if task == "finalize" else "sign"
     comparable = "checks" not in vector
@@ -399,6 +410,7 @@ def judge_case(kind: str, index: int, vector: Mapping[str, Any], pool: Pool,
                              f"{case_id}: every voting judge rejects a valid vector", case_id))
     case = {
         "id": case_id, "seed": None, "spec": None, "kind": kind,
+        "label": f"BIP-375 {kind} vector {index}: {_clip(vector['description'])}",
         "description": vector["description"], "task": task, "expected": expected,
         "checks": vector.get("checks"),
         "hops": [{"n": 1, "role": "judge", "operation": "judge", "provider": None, "stage": stage,
@@ -441,7 +453,7 @@ class RoleRunner:
                 covered = next((s.id for s in steps[position + 1:] if s.workflow == step.workflow), None)
                 results.append(({
                     "id": step.id, "seed": None, "spec": None, "kind": "workflow",
-                    "description": step.vector["description"], "task": step.task,
+                    "label": step.label, "description": step.vector["description"], "task": step.task,
                     "covered_by": covered, "hops": [], "final": None,
                 }, []))
                 continue
@@ -473,7 +485,7 @@ class RoleRunner:
                                          f"{step.id}: {hop.reason}", step.id))
             found += split_findings(step.id, entry["votes"], None, provider_id, step.role.value, n)
             hops.append(entry)
-        case = {"id": step.id, "seed": None, "spec": None, "kind": "workflow",
+        case = {"id": step.id, "seed": None, "spec": None, "kind": "workflow", "label": step.label,
                 "description": step.vector["description"], "task": step.task,
                 "hops": hops, "final": None}
         return case, found
@@ -705,7 +717,7 @@ def run(registry: Registry, vectors_path: Path, *, subjects: Sequence[str] | Non
         run_id=run_id, mode="vectors", started=started, finished=_now(), backend="none",
         profile=None, checkouts=_checkouts(registry, [*subjects, *judges]), providers=providers,
         cases=cases, gaps=gaps,
-        exit_code=findings_module.exit_code(matches, rules, full_run=full_run),
+        exit_code=findings_module.exit_code(matches, rules, full_run=full_run), rules=rules,
     )
     report["vectors"] = summary_block(vectors_path, vectors, cases, subjects, judges)
     return report

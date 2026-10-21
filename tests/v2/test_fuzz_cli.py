@@ -61,7 +61,7 @@ def test_fuzz_shrinks_a_planted_judge_fault_and_the_fault_replays_and_promotes(
     report = _report(summary)
     assert report["mode"] == "fuzz" and report["fuzz"]["seed"] == 5
     assert report["fuzz"]["stopped"] == "max-cases"
-    assert [case["id"] for case in report["cases"]] == ["fz-5-1", "fz-5-2"]
+    assert [case["id"] for case in report["cases"]] == ["fuzz-seed5-1", "fuzz-seed5-2"]
     for case in report["cases"]:
         assert case["findings"] and all(f["rule"] is None for f in case["findings"])
         shrunk = CaseSpec.from_dict(case["shrunk"]["spec"])

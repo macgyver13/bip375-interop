@@ -41,14 +41,14 @@ def case_seed(run_seed: int, n: int) -> int:
 
 def draw(registry: Registry, rng: random.Random, *, run_seed: int, n: int,
          rows: list[Row] | None = None) -> CaseSpec:
-    """Case ``n`` of the run: one valid row from ``rng``, as a spec with id ``fz-<seed>-<n>``."""
+    """Case ``n`` of the run: one valid row from ``rng``, as a spec with id ``fuzz-seed<seed>-<n>``."""
 
     if rows is None:
         rows = valid_rows(registry)
     if not rows:
         raise ConfigurationError("no installed providers can play a valid fuzz case")
     row = rows[rng.randrange(len(rows))]
-    return row_spec(f"fz-{run_seed:x}-{n}", row, registry, case_seed(run_seed, n))
+    return row_spec(f"fuzz-seed{run_seed}-{n}", row, registry, case_seed(run_seed, n))
 
 
 def stream(registry: Registry, seed: int, sample: float) -> Iterator[Drawn]:
@@ -106,7 +106,7 @@ def shrink(spec: CaseSpec, failing_signature: Signature,
            runner: Callable[[CaseSpec], Mapping[str, Any]]) -> CaseSpec:
     """Greedy reduction: keep the first one-step reduction whose run still shows
     ``failing_signature`` (class, provider, role), and repeat until a full pass keeps none
-    or SHRINK_ATTEMPTS runs are spent. Each trial gets its own id, ``<case>-sNN``, so its
+    or SHRINK_ATTEMPTS runs are spent. Each trial gets its own id, ``<case>-shrink-N``, so its
     artifacts do not overwrite the original's."""
 
     base = spec.case_id
@@ -122,7 +122,7 @@ def shrink(spec: CaseSpec, failing_signature: Signature,
                 continue
             seen.add(candidate.canonical())
             attempts += 1
-            trial = replace(candidate, id=f"{base}-s{attempts:02d}")
+            trial = replace(candidate, id=f"{base}-shrink-{attempts}")
             if failing_signature in signatures(runner(trial)):
                 current, improved = trial, True
                 break

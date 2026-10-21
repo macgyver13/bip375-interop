@@ -39,7 +39,7 @@ def test_same_seed_gives_the_same_case_sequence(tmp_path):
 
 def test_case_ids_and_seeds_come_from_the_run(tmp_path):
     cases = [d.spec for d in itertools.islice(stream(_reg(tmp_path), 0x1F, 0), 3)]
-    assert [c.case_id for c in cases] == ["fz-1f-1", "fz-1f-2", "fz-1f-3"]
+    assert [c.case_id for c in cases] == ["fuzz-seed31-1", "fuzz-seed31-2", "fuzz-seed31-3"]
     assert len({c.seed for c in cases}) == 3
     assert all(c.seed < 2 ** 32 for c in cases)
 
@@ -57,7 +57,7 @@ def test_drawn_specs_are_valid_rows(tmp_path):
     specs = [d.spec for d in itertools.islice(stream(_reg(tmp_path), 9, 0), 40)]
     for spec in specs:
         assert CaseSpec.from_dict(spec.to_dict()) == spec
-        assert re.fullmatch(r"fz-9-\d+", spec.case_id)
+        assert re.fullmatch(r"fuzz-seed9-\d+", spec.case_id)
 
 
 def test_shrink_keeps_the_failing_signature_and_drops_what_does_not_matter(tmp_path):
@@ -106,9 +106,9 @@ def test_shrink_leaves_a_case_alone_when_the_signature_is_gone(tmp_path):
 def test_write_pinned_writes_a_loadable_case_and_refuses_overwrite(tmp_path):
     spec = CaseSpec.from_dict({**CaseSpec.from_yaml(TWO).to_dict(), "id": "two-way-fuzz"})
     path = tmp_path / "cases" / "pinned" / "two-way-fuzz.yaml"
-    write_pinned(path, spec, "fuzz run 20260101T000000Z-abc, case fz-1-1")
+    write_pinned(path, spec, "fuzz run 20260101T000000Z-abc, case fuzz-seed1-1")
     text = path.read_text()
-    assert text.startswith("# Promoted from fuzz run 20260101T000000Z-abc, case fz-1-1.\n")
+    assert text.startswith("# Promoted from fuzz run 20260101T000000Z-abc, case fuzz-seed1-1.\n")
     assert CaseSpec.from_yaml(path) == spec
     with pytest.raises(ConfigurationError, match="already exists"):
         write_pinned(path, spec, "again")

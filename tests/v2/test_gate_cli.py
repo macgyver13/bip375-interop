@@ -64,7 +64,7 @@ def test_gate_zero_budget_records_every_case_as_not_run(tmp_path, monkeypatch, c
     assert report["mode"] == "gate" and report["cases"] == []
     assert report["summary"]["cases"] == 0
     assert len(report["summary"]["not_run"]) == total
-    assert report["summary"]["not_run"][0] == "pw-001"
+    assert report["summary"]["not_run"][0] == "pairwise-1"
 
 
 def test_gate_runs_every_case_and_reports_them(tmp_path, monkeypatch, capsys):
