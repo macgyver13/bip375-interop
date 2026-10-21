@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 pub const SCHEMA: &str = "sp-interop.report/1";
 pub const RUNS_DIR: &str = "artifacts/v2";
-const REPORT_JSON: &str = "report.json";
+pub const REPORT_JSON: &str = "report.json";
 
 #[derive(Deserialize, Debug, Default)]
 #[serde(default)]
@@ -26,6 +26,19 @@ pub struct Report {
     pub coverage: Coverage,
     /// Present on `vectors` reports only.
     pub vectors: Option<Vectors>,
+    /// Present on `fuzz` reports only.
+    pub fuzz: Option<Fuzz>,
+}
+
+/// The `fuzz` block of a fuzz-mode report: the seed and budget the run used and why it stopped.
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Fuzz {
+    pub seed: Value,
+    pub budget: String,
+    pub max_cases: Option<u64>,
+    pub regtest_sample: f64,
+    pub stopped: String,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -84,10 +97,20 @@ pub struct Case {
     pub id: String,
     pub seed: Value,
     pub status: String,
+    pub backend: String,
     pub hops: Vec<Hop>,
     #[serde(rename = "final")]
     pub final_result: Option<Final>,
     pub findings: Vec<Finding>,
+    /// Present when the fuzzer shrank a case with a finding that matches no rule.
+    pub shrunk: Option<Shrunk>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Shrunk {
+    pub spec: Value,
+    pub attempts: u64,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -100,6 +123,10 @@ pub struct Hop {
     pub status: String,
     pub invariants: Invariants,
     pub votes: Vec<Vote>,
+    /// Free text such as "resolved-early" or "pruned finalized inputs 0".
+    pub note: Option<String>,
+    /// "spend" for the hops after the transaction is final; absent on the main lifecycle.
+    pub phase: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -396,5 +423,46 @@ mod tests {
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].0.id, "invalid-01");
         assert_eq!(matched[0].1.rule.as_deref(), Some("caravan-sighash-known"));
+    }
+
+    const FUZZ: &str = include_str!("../tests/fixtures/report-fuzz.json");
+
+    #[test]
+    fn fuzz_report_carries_seed_shrunk_spec_hop_notes_spend_phase_and_final_spend() {
+        let report = parse(FUZZ).unwrap();
+        assert_eq!(report.mode, "fuzz");
+        let fuzz = report.fuzz.as_ref().unwrap();
+        assert_eq!((fuzz.seed.as_u64(), fuzz.max_cases, fuzz.stopped.as_str()), (Some(1234), Some(2), "max-cases"));
+        assert_eq!(fuzz.regtest_sample, 0.25);
+
+        let clean = &report.cases[0];
+        assert_eq!(clean.backend, "offline");
+        assert!(clean.shrunk.is_none());
+        assert_eq!(clean.hops[2].note.as_deref(), Some("pruned finalized inputs 0"));
+        assert_eq!(clean.hops[3].phase.as_deref(), Some("spend"));
+        assert!(clean.hops[0].phase.is_none() && clean.hops[0].note.is_none());
+        let spend = &clean.final_result.as_ref().unwrap().spend;
+        assert_eq!((spend["verdict"].as_str(), spend["reason"].as_str()), (Some("valid"), Some("")));
+
+        let finding = &report.cases[1];
+        assert_eq!(finding.backend, "regtest");
+        assert_eq!(finding.hops[0].note.as_deref(), Some("resolved-early"));
+        let shrunk = finding.shrunk.as_ref().unwrap();
+        assert_eq!(shrunk.attempts, 14);
+        assert_eq!(shrunk.spec["outputs"].as_array().map(Vec::len), Some(1));
+        let spend = &finding.final_result.as_ref().unwrap().spend;
+        assert_eq!(spend["verdict"], "invalid");
+        assert_eq!(spend["reason"], "input 1 signature fails");
+    }
+
+    #[test]
+    fn reports_without_the_fuzz_and_spend_blocks_still_parse() {
+        let report = sample();
+        assert!(report.fuzz.is_none());
+        assert_eq!(report.cases[0].backend, "");
+        assert!(report.cases[0].shrunk.is_none());
+        assert!(report.cases[0].hops[0].note.is_none());
+        assert!(report.cases[0].hops[0].phase.is_none());
+        assert!(report.cases[0].final_result.as_ref().unwrap().spend.is_null());
     }
 }
