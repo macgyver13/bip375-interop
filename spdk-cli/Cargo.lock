@@ -370,10 +370,14 @@ dependencies = [
 name = "spdk-cli"
 version = "0.1.0"
 dependencies = [
+ "bitcoin",
+ "hex",
  "psbt",
  "psbt-v2",
  "secp256k1",
+ "serde",
  "serde_json",
+ "silentpayments",
 ]
 
 [[package]]
