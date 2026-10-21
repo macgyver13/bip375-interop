@@ -106,3 +106,41 @@ def test_global_mode_needs_one_participant():
     ).replace("per-input", "global")
     with pytest.raises(ConfigurationError, match="contribution_mode"):
         CaseSpec.from_yaml(two)
+
+
+SPENT = SPEC + """spend:
+  provider: coldcard
+  outputs:
+    - {type: p2wpkh, amount_sat: 98000}
+"""
+
+
+def test_spend_block_round_trips_and_is_part_of_the_id():
+    spec = CaseSpec.from_yaml(SPENT)
+    assert spec.spend.provider == "coldcard"
+    assert spec.spend.outputs[0].type == "p2wpkh" and spec.spend.outputs[0].amount_sat == 98000
+    assert CaseSpec.from_yaml(spec.to_yaml()) == spec
+    assert spec.to_dict()["spend"]["provider"] == "coldcard"
+    assert "spend" not in CaseSpec.from_yaml(SPEC).to_dict()
+    assert spec.case_id != CaseSpec.from_yaml(SPEC).case_id
+
+
+@pytest.mark.parametrize("old,new,field", [
+    ("amount_sat: 98000}", "type: silent-payment, recipient: rcpt-1, amount_sat: 98000}",
+     "spend.outputs"),
+    ("amount_sat: 98000}", "amount_sat: 99000}", "spend.outputs"),
+    ("  provider: coldcard\n  outputs:", "  provider: Coldcard\n  outputs:", "spend.provider"),
+    ("  provider: coldcard\n  outputs:", "  provider: coldcard\n  bogus: 1\n  outputs:", "spend.bogus"),
+    ("  outputs:\n    - {type: p2wpkh, amount_sat: 98000}\n", "", "spend.outputs"),
+])
+def test_spend_validation_names_the_field(old, new, field):
+    assert old in SPENT
+    with pytest.raises(ConfigurationError, match=re.escape(f"case {field}:")):
+        CaseSpec.from_yaml(SPENT.replace(old, new))
+
+
+def test_spend_needs_a_silent_payment_output_to_a_scannable_recipient():
+    without = SPENT.replace("  - {type: silent-payment, recipient: rcpt-1, label: null, amount_sat: 99000}\n",
+                            "  - {type: p2wpkh, amount_sat: 99000}\n")
+    with pytest.raises(ConfigurationError, match="case spend: needs a silent payment output"):
+        CaseSpec.from_yaml(without)

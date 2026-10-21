@@ -27,6 +27,7 @@ _NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _CASE_FIELDS = {
     "id", "seed", "suite", "network", "participants", "coordinator", "resolver",
     "finalizer", "extractor", "receivers", "judges", "contribution_mode", "inputs", "outputs",
+    "spend",
 }
 
 
@@ -80,6 +81,14 @@ class OutputSpec:
 
 
 @dataclass(frozen=True)
+class Spend:
+    """A BIP-376 spend of the first received silent payment output, by ``provider``."""
+
+    provider: str
+    outputs: tuple[OutputSpec, ...]
+
+
+@dataclass(frozen=True)
 class CaseSpec:
     seed: int
     participants: tuple[Participant, ...]
@@ -95,6 +104,7 @@ class CaseSpec:
     judges: str | tuple[str, ...] = "all"
     contribution_mode: str = "per-input"
     id: str | None = None
+    spend: Spend | None = None
 
     @property
     def case_id(self) -> str:
@@ -117,6 +127,9 @@ class CaseSpec:
                         "sighash": i.sighash} for i in self.inputs],
             "outputs": [_output_dict(o) for o in self.outputs],
         })
+        if self.spend is not None:
+            value["spend"] = {"provider": self.spend.provider,
+                              "outputs": [_output_dict(o) for o in self.spend.outputs]}
         return value
 
     def canonical(self) -> bytes:
@@ -176,13 +189,14 @@ class CaseSpec:
         outputs = _outputs(value["outputs"])
         if sum(i.amount_sat for i in inputs) <= sum(o.amount_sat for o in outputs):
             raise _fail("outputs", "must leave a positive transaction fee")
+        spend = _spend(value.get("spend"), outputs)
         return cls(
             id=case_id, seed=seed, suite=suite, network=network, participants=participants,
             coordinator=_name("coordinator", value["coordinator"]), resolver=resolver,
             finalizer=_name("finalizer", value["finalizer"]),
             extractor=_name("extractor", value["extractor"]),
             receivers=tuple(_name(f"receivers[{n}]", item) for n, item in enumerate(receivers)),
-            judges=judges, contribution_mode=mode, inputs=inputs, outputs=outputs,
+            judges=judges, contribution_mode=mode, inputs=inputs, outputs=outputs, spend=spend,
         )
 
 
@@ -234,12 +248,30 @@ def _inputs(value: Any, owners: set[str]) -> tuple[InputSpec, ...]:
     return tuple(result)
 
 
-def _outputs(value: Any) -> tuple[OutputSpec, ...]:
+def _spend(value: Any, outputs: tuple[OutputSpec, ...]) -> Spend | None:
+    if value is None:
+        return None
+    value = _fields("spend", value, {"provider", "outputs"}, {"provider", "outputs"})
+    provider = _name("spend.provider", value["provider"])
+    spend_outputs = _outputs(value["outputs"], "spend.outputs")
+    if any(item.type == "silent-payment" for item in spend_outputs):
+        raise _fail("spend.outputs", "must be plain p2wpkh or p2tr outputs: a spend cannot create "
+                                     "a silent payment output yet")
+    scannable = [item.amount_sat for item in outputs
+                 if item.type == "silent-payment" and recipient(item.recipient).scannable]
+    if not scannable:
+        raise _fail("spend", "needs a silent payment output to a scannable recipient")
+    if sum(item.amount_sat for item in spend_outputs) >= min(scannable):
+        raise _fail("spend.outputs", "must leave a positive fee below the smallest silent payment output")
+    return Spend(provider, spend_outputs)
+
+
+def _outputs(value: Any, where_list: str = "outputs") -> tuple[OutputSpec, ...]:
     if not isinstance(value, list) or not value:
-        raise _fail("outputs", "must be a non-empty list")
+        raise _fail(where_list, "must be a non-empty list")
     result = []
     for n, item in enumerate(value):
-        where = f"outputs[{n}]"
+        where = f"{where_list}[{n}]"
         item = _fields(where, item, {"type", "amount_sat"},
                        {"type", "amount_sat", "recipient", "label"})
         amount = _amount(f"{where}.amount_sat", item["amount_sat"])

@@ -116,6 +116,15 @@ def _without_witness(raw: bytes) -> bytes:
     return Transaction(version=tx.version, vin=vin, vout=tx.vout, locktime=tx.locktime).serialize()
 
 
+def output_prevout(tx: bytes, vout: int) -> Prevout:
+    """Output ``vout`` of ``tx`` as the prevout a spend uses. The transaction is its own
+    parent, which holds offline and on regtest, where it is already mined."""
+
+    parent = _without_witness(tx)
+    output = Transaction.parse(tx).vout[vout]
+    return Prevout(_display_txid(parent), vout, output.value, output.script_pubkey.data, parent)
+
+
 class OfflineBackend:
     """One deterministic parent per case; ``settle`` has no chain to ask."""
 
