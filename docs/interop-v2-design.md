@@ -82,10 +82,12 @@ Script types: `p2wpkh`, `p2tr-keypath` (match psbt-lab names). Features (used by
 case generator's constraint filter): `global-share`, `per-input-share`, `co-owner`,
 `sighash-default`, `label-recipient`, `bip376`, `multi-recipient`.
 
-`commitment` is `sha256(unsigned tx serialization)` hex of the case's intended
-transaction; a signing provider must answer `rejected` when the PSBT's unsigned
-transaction does not hash to it. Device shims compute and check it host-side before
-handing the PSBT to the device.
+`commitment` is `sp_interop.commitment.commitment(psbt)` of the created PSBT: a hash of
+version, fallback locktime, outpoints, sequences, and each output's amount plus its SP
+info (or script when it has none). It is stable from creation through resolve, which
+the unsigned transaction is not. A signing provider answers `rejected` when the PSBT it
+receives has a different commitment. Device shims check it host-side before handing the
+PSBT to the device.
 
 `ProviderClient(argv, cwd, env)`: `start()` sends `hello` and stores capabilities and
 implementation; `call(operation, payload, timeout=180) -> Result(status, output, error,
@@ -152,6 +154,11 @@ outputs:
 
 `CaseSpec.from_yaml/to_yaml/canonical()`; the canonical form sorts keys and drops `id`,
 so the default id is stable. Validation errors are `ConfigurationError` with the field.
+
+Implementation notes from M0: input `type` is `p2wpkh` or `p2tr-keypath`; plain output
+types are `p2wpkh` or `p2tr`; omitted fields default to suite `bip375`, resolver = last
+participant, receivers `[]`, judges `all`, `per-input`, sighash `all`. Global mode needs
+exactly one participant.
 
 ## Recipients and wallets
 
