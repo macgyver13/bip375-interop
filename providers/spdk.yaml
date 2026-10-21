@@ -6,5 +6,6 @@ checkout: spdk
 launch:
   python: harness
   module: sp_interop.providers.spdk
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
 roles: [create, resolve, finalize, extract, judge, receive]
 features: [global-share, per-input-share, co-owner, sighash-default, label-recipient, multi-recipient]
