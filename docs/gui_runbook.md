@@ -33,3 +33,16 @@ Select **Coordinator roundtrip** and the run profile, then:
 Changing the profile clears the coordinator catalog and setup result. Changing the case or the uncommitted-checkout option clears setup readiness and the previous roundtrip result. Run setup again before starting another selection. Regression checks retain their existing profile/project workflow.
 
 The GUI uses `coordinator-list`, `coordinator-setup SCENARIO`, and `run-coordinator SCENARIO --progress-json --release` through the existing Python CLI bridge. A missing command or an empty catalog leaves the run disabled. Native coordinator manifests come from Python; the GUI has no scan-key or manifest text fields. Imported external fixtures continue to use the CLI `run --psbt` workflow.
+
+## v2 runs
+
+Select **v2 runs** to browse the reports under `artifacts/v2/*/report.json`, newest first. Selecting a run lists its cases with their status and finding count. Selecting a case opens its detail:
+
+- The header shows the case id, its status and **Open HTML report**, which opens the run's `report.html`. The meta line shows the seed, prevout backend, run id and checkout state.
+- The hop table has one row per hop: number, role, provider, status, invariants, then one column per judge. Reject and error cells use egui's warning and error colors. Select a hop to read each judge's verdict and reason.
+- The final transaction panel shows the script check, each receiver's found count, and the BIP-376 spend, mempool and mining checks. A check that did not run reads "not run, offline" or "not run".
+- The artifacts panel lists the files in the case's artifact directory.
+
+**Run a case** takes a case YAML path relative to the repo root and runs `python -m sp_interop.cli case run PATH --progress-json` with `PYTHONPATH=src`. Python is `.venv/bin/python` when present, otherwise `python3`. Regtest adds `--chain regtest`. Progress events stream into the view. Exit codes 0 and 1 open the run's report (exit 1 means some finding matches no rule). Any nonzero exit also shows the command's stderr.
+
+The Replay buttons are present but disabled until milestone M4.
