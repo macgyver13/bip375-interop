@@ -64,3 +64,13 @@ def test_scan_finds_plain_and_labeled_outputs(start_provider):
     found = sorted(result.output["found"], key=lambda item: item["vout"])
     assert found == [{"recipient": "rcpt-1", "vout": 0, "amount_sat": 60_000},
                      {"recipient": "rcpt-1", "vout": 1, "amount_sat": 39_000, "label": 3}]
+
+
+def test_identity_names_the_compiled_in_revisions():
+    from sp_interop.providers.spdk import pinned_implementation, pinned_revisions
+
+    revisions = pinned_revisions()
+    assert set(revisions) == {"spdk", "rust-psbt"}
+    block = pinned_implementation()
+    assert block["sourceRevision"] == revisions["spdk"]
+    assert block["version"] == f"rust-psbt@{revisions['rust-psbt'][:8]} spdk@{revisions['spdk'][:8]}"

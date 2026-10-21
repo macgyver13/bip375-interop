@@ -7,6 +7,7 @@ Both binaries are this harness's wrappers around the spdk / rust-psbt checkout
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -125,6 +126,33 @@ def scan(payload: dict) -> dict:
     return {"found": output["found"]}
 
 
+
+_REPO = Path(__file__).resolve().parents[3]
+
+
+def pinned_revisions(cargo_toml: Path = _REPO / "spdk-cli" / "Cargo.toml") -> dict[str, str]:
+    """The spdk and rust-psbt git revisions spdk-cli is compiled from.
+
+    The binaries build from these pins, not from the spdk checkout, so the
+    checkout's HEAD would misreport what ran.
+    """
+
+    revisions = {}
+    for line in cargo_toml.read_text().splitlines():
+        match = re.match(r'\s*([\w-]+)\s*=\s*\{.*git\s*=\s*"([^"]+)".*rev\s*=\s*"([0-9a-f]+)"', line)
+        if match:
+            name = "rust-psbt" if "rust-psbt" in match.group(2) else "spdk"
+            revisions.setdefault(name, match.group(3))
+    return revisions
+
+
+def pinned_implementation() -> dict:
+    revisions = pinned_revisions()
+    block = implementation("spdk", None, artifact=_binary("spdk-cli"))
+    block["version"] = " ".join(f"{name}@{rev[:8]}" for name, rev in sorted(revisions.items()))
+    block["sourceRevision"] = revisions.get("spdk")
+    return block
+
 def main() -> None:
     checkout = checkout_dir()
     handlers = {
@@ -137,7 +165,7 @@ def main() -> None:
         "judge": judge,
         "scan": scan,
     }
-    serve(handlers, implementation("spdk", checkout, artifact=_binary("spdk-cli")))
+    serve(handlers, pinned_implementation())
 
 
 if __name__ == "__main__":
