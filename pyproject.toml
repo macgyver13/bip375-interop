@@ -14,9 +14,10 @@ test = ["pytest>=8.0"]
 
 [project.scripts]
 bip375-interop = "bip375_interop.cli:main"
+sp-interop = "sp_interop.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/bip375_interop"]
+packages = ["src/bip375_interop", "src/sp_interop"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
