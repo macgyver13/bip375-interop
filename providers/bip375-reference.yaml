@@ -7,5 +7,7 @@ checkout: bip375-reference
 launch:
   python: harness
   module: sp_interop.providers.bip375_reference
+  env:
+    BIP375_REFERENCE_CHECKOUT: "{checkout}"
 roles: [judge]
 features: []

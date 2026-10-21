@@ -21,7 +21,7 @@ from .roles import Role, roles_from_operations
 KINDS = ("device", "library", "app", "validator", "node")
 PYTHONS = ("harness", "btclib")
 _ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-_FIELDS = {"id", "name", "kind", "kit", "checkout", "launch", "roles", "features"}
+_FIELDS = {"id", "name", "kind", "kit", "checkout", "launch", "roles", "features", "requires"}
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,7 @@ class ProviderManifest:
     launch: Launch
     roles: tuple[Role, ...]
     features: tuple[str, ...]
+    requires: tuple[str, ...] = ()
     path: Path | None = None
 
     @classmethod
@@ -86,10 +87,13 @@ class ProviderManifest:
         features = value.get("features", [])
         if not isinstance(features, list) or not set(features) <= set(FEATURES):
             raise fail("features", f"must be a list drawn from {', '.join(FEATURES)}")
+        requires = value.get("requires", [])
+        if not isinstance(requires, list) or not all(isinstance(item, str) and item for item in requires):
+            raise fail("requires", "must be a list of paths inside the checkout")
         return cls(
             id=provider_id, name=value["name"], kind=value["kind"], kit=kit,
             checkout=checkout, launch=_parse_launch(value["launch"], fail),
-            roles=parsed_roles, features=tuple(features), path=path,
+            roles=parsed_roles, features=tuple(features), requires=tuple(requires), path=path,
         )
 
     @classmethod
@@ -208,6 +212,9 @@ class Registry:
             path = self.config.checkouts[manifest.checkout].path
             if not path.is_dir():
                 return f"checkout missing: {path}"
+            for relative in manifest.requires:
+                if not (path / relative).exists():
+                    return f"not built: {path / relative} is missing"
         launch = manifest.launch
         if launch.module is not None:
             if launch.python == "btclib":

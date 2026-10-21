@@ -6,5 +6,8 @@ checkout: caravan
 launch:
   python: harness
   module: sp_interop.providers.caravan
-roles: [create, resolve, judge]
-features: [per-input-share, co-owner, multi-recipient]
+  env:
+    CARAVAN_CHECKOUT: "{checkout}"
+requires: [packages/caravan-psbt/dist/index.js]
+roles: [judge]
+features: []

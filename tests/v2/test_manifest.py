@@ -40,6 +40,7 @@ def test_manifest_parses():
     ({"kind": "toaster"}, "kind"),
     ({"roles": ["sign", "dance"]}, "roles"),
     ({"features": ["teleport"]}, "features"),
+    ({"requires": "dist/index.js"}, "requires"),
     ({"launch": {"module": "x", "argv": ["y"]}}, "launch"),
     ({"launch": {"module": "x", "python": "pypy"}}, "launch.python"),
     ({"launch": {"argv": ["y"], "python": "harness"}}, "launch.python"),
@@ -92,6 +93,22 @@ def test_registry_installed_state(tmp_path):
     argv, _, env = registry.launch_argv_env(registry.get("tool").manifest)
     assert argv == [f"{tmp_path}/bin/tool", "serve"]
     assert env == {"TOOL_HOME": str(tmp_path)}
+
+
+def test_requires_must_exist_in_the_checkout(tmp_path):
+    checkout = tmp_path / "caravan"
+    checkout.mkdir()
+    _write(tmp_path, "caravan", "id: caravan\nname: C\nkind: app\ncheckout: caravan\n"
+           "launch: {module: sp_interop.providers.caravan}\nrequires: [dist/index.js]\nroles: [judge]\n")
+    module = tmp_path / "src/sp_interop/providers/caravan.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("")
+    config = _config(caravan=checkout)
+    assert Registry.load(tmp_path, config).get("caravan").reason == (
+        f"not built: {checkout / 'dist/index.js'} is missing")
+    (checkout / "dist").mkdir()
+    (checkout / "dist/index.js").write_text("")
+    assert Registry.load(tmp_path, config).get("caravan").installed
 
 
 def test_btclib_python_and_placeholders(tmp_path, monkeypatch):
