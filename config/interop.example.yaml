@@ -28,3 +28,6 @@ checkouts:
   sparrow:
     path: ~/src/sparrow
     revision: null
+  bip375-reference:
+    path: ~/src/bips
+    revision: null
