@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use url::Url;
 
 mod v2;
+mod v2_providers;
 mod v2_report;
 
 const PROFILES: [(&str, &str); 5] = [
@@ -934,6 +935,10 @@ fn cli_arguments(config: &str, project: &str, allow_dirty: bool, action: Action,
 }
 
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.v2.save(storage);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive();
         if self.running.is_some() {
@@ -1169,7 +1174,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "BIP-375 interoperability",
         eframe::NativeOptions::default(),
-        Box::new(move |_cc| Ok(Box::new(App::new(root)))),
+        Box::new(move |cc| {
+            let mut app = App::new(root);
+            app.v2.restore(cc.storage);
+            Ok(Box::new(app))
+        }),
     )
 }
 

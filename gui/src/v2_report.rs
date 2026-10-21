@@ -18,10 +18,58 @@ const REPORT_JSON: &str = "report.json";
 pub struct Report {
     pub schema: String,
     pub run_id: String,
+    pub mode: String,
     pub started: String,
     pub backend: String,
     pub checkouts: BTreeMap<String, Checkout>,
     pub cases: Vec<Case>,
+    pub coverage: Coverage,
+    /// Present on `vectors` reports only.
+    pub vectors: Option<Vectors>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Coverage {
+    pub gaps: Vec<Gap>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Gap {
+    pub provider: String,
+    pub reason: Option<String>,
+    pub would_add: String,
+}
+
+/// The `vectors` block of a vectors-mode report: outcome counts per provider and
+/// workflow role, and agreement counts per judge.
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Vectors {
+    pub roles: BTreeMap<String, BTreeMap<String, Outcomes>>,
+    pub judges: BTreeMap<String, Agreement>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Outcomes {
+    pub pass: u64,
+    pub differs: u64,
+    pub fail: u64,
+    pub unsupported: u64,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Agreement {
+    pub agree: u64,
+    pub disagree: u64,
+    #[serde(rename = "n/a")]
+    pub not_applicable: u64,
+    #[serde(rename = "not comparable")]
+    pub not_comparable: u64,
+    pub error: u64,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -47,7 +95,8 @@ pub struct Case {
 pub struct Hop {
     pub n: u64,
     pub role: String,
-    pub provider: String,
+    /// Null on a judge hop, which names no provider.
+    pub provider: Option<String>,
     pub status: String,
     pub invariants: Invariants,
     pub votes: Vec<Vote>,
@@ -136,6 +185,25 @@ pub fn parse(text: &str) -> Result<Report, String> {
     Ok(report)
 }
 
+/// A finding with the case it belongs to.
+pub type CaseFinding<'a> = (&'a Case, &'a Finding);
+
+/// Findings split into (unmatched, matched). A finding is matched when a rule id is set.
+pub fn split_findings(report: &Report) -> (Vec<CaseFinding<'_>>, Vec<CaseFinding<'_>>) {
+    let mut unmatched = Vec::new();
+    let mut matched = Vec::new();
+    for case in &report.cases {
+        for finding in &case.findings {
+            if finding.rule.as_deref().is_some_and(|rule| !rule.is_empty()) {
+                matched.push((case, finding));
+            } else {
+                unmatched.push((case, finding));
+            }
+        }
+    }
+    (unmatched, matched)
+}
+
 /// Every run under the runs directory, newest first. Unreadable reports sort last.
 pub fn load_runs(root: &Path) -> Vec<Run> {
     let Ok(entries) = std::fs::read_dir(root.join(RUNS_DIR)) else {
@@ -182,6 +250,7 @@ mod tests {
     use std::time::Duration;
 
     const SAMPLE: &str = include_str!("../tests/fixtures/report-sample.json");
+    const VECTORS: &str = include_str!("../tests/fixtures/report-vectors.json");
 
     fn sample() -> Report {
         parse(SAMPLE).unwrap()
@@ -216,7 +285,7 @@ mod tests {
     fn judge_split_names_the_rejecting_judge_and_the_hop_it_is_attributed_to() {
         let case = &sample().cases[1];
         let hop = &case.hops[1];
-        assert_eq!((hop.n, hop.provider.as_str()), (2, "coldcard"));
+        assert_eq!((hop.n, hop.provider.as_deref()), (2, Some("coldcard")));
         let reject = hop.votes.iter().find(|vote| vote.verdict == "reject").unwrap();
         assert_eq!(reject.judge, "caravan");
         assert!(reject.reason.contains("script pubkey"));
@@ -284,5 +353,48 @@ mod tests {
         assert_eq!(report_written_since(&root, SystemTime::UNIX_EPOCH), Some(path));
         assert_eq!(report_written_since(&root, SystemTime::now() + Duration::from_secs(3600)), None);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vectors_report_carries_outcome_and_agreement_counts() {
+        let report = parse(VECTORS).unwrap();
+        assert_eq!(report.mode, "vectors");
+        let vectors = report.vectors.as_ref().unwrap();
+        let coldcard = &vectors.roles["coldcard"]["create"];
+        assert_eq!((coldcard.pass, coldcard.differs, coldcard.fail, coldcard.unsupported), (0, 0, 1, 1));
+        assert_eq!(vectors.roles["btclib"]["sign"].differs, 1);
+        let caravan = &vectors.judges["caravan"];
+        assert_eq!((caravan.agree, caravan.disagree, caravan.not_comparable), (4, 2, 1));
+        assert_eq!(vectors.judges["btclib"].not_applicable, 1);
+    }
+
+    #[test]
+    fn judge_hops_without_a_provider_and_empty_workflow_steps_parse() {
+        let report = parse(VECTORS).unwrap();
+        let judge = &report.cases[0].hops[0];
+        assert_eq!((judge.role.as_str(), judge.provider.as_deref()), ("judge", None));
+        assert!(report.cases[3].hops.is_empty());
+        assert_eq!(report.cases[2].hops[1].provider.as_deref(), Some("coldcard"));
+    }
+
+    #[test]
+    fn coverage_gaps_name_the_provider_reason_and_roles_it_would_add() {
+        let report = parse(VECTORS).unwrap();
+        let gap = &report.coverage.gaps[0];
+        assert_eq!((gap.provider.as_str(), gap.would_add.as_str()), ("spdk", "finalize, extract"));
+        assert_eq!(gap.reason.as_deref(), Some("checkout spdk is not present"));
+        assert!(sample().coverage.gaps.is_empty());
+        assert!(sample().vectors.is_none());
+    }
+
+    #[test]
+    fn findings_split_into_unmatched_and_rule_matched() {
+        let report = parse(VECTORS).unwrap();
+        let (unmatched, matched) = split_findings(&report);
+        assert_eq!(unmatched.len(), 1);
+        assert_eq!((unmatched[0].0.id.as_str(), unmatched[0].1.class.as_str()), ("wf1-s1", "provider-error"));
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].0.id, "invalid-01");
+        assert_eq!(matched[0].1.rule.as_deref(), Some("caravan-sighash-known"));
     }
 }
