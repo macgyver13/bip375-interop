@@ -293,3 +293,24 @@ def test_global_share_is_allowed_while_contributing_for_a_coordinator_resolver()
     diff = DiffSummary(added=(share,), removed=(), modified=())
     assert _addition_allowed(scenario, "contribute", set(), share, diff)
     assert not _addition_allowed(scenario, "sign", set(), share, diff)
+
+
+def test_pruned_fields_of_a_finalized_input_are_restored():
+    from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
+    from sp_interop.hops import restore_pruned_final_inputs
+
+    globals_ = PsbtMap((PsbtEntry(b"\xfb", (2).to_bytes(4, "little")), PsbtEntry(b"\x02", b"\x02\x00\x00\x00"),
+                        PsbtEntry(b"\x04", b"\x01"), PsbtEntry(b"\x05", b"\x01")))
+    outpoint = (PsbtEntry(b"\x0e", b"\x11" * 32), PsbtEntry(b"\x0f", b"\x00" * 4))
+    output = PsbtMap((PsbtEntry(b"\x03", (1000).to_bytes(8, "little")), PsbtEntry(b"\x04", b"\x51\x20" + b"\x22" * 32)))
+    final = PsbtEntry(b"\x08", b"\x01\x40" + b"\x33" * 64)
+    signed = PsbtMap(outpoint + (PsbtEntry(b"\x03", b"\x01\x00\x00\x00"), PsbtEntry(b"\x13", b"\x33" * 64), final))
+    pruned = PsbtMap(outpoint + (final,))
+    before = PsbtV2(globals_, (signed,), (output,)).serialize()
+    after = PsbtV2(globals_, (pruned,), (output,)).serialize()
+    restored, indexes = restore_pruned_final_inputs(before, after)
+    assert indexes == [0]
+    assert {e.key for e in parse_psbt(restored).inputs[0].entries} == {e.key for e in signed.entries}
+    # A changed final witness is not restored.
+    other = PsbtV2(globals_, (PsbtMap(outpoint + (PsbtEntry(b"\x08", b"\x00"),)),), (output,)).serialize()
+    assert restore_pruned_final_inputs(before, other)[1] == []

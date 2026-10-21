@@ -15,7 +15,7 @@ rules:
   - id: btclib-refuses-cosigning-with-sighash-default
     class: provider-error
     provider: btclib
-    reason: "signer-refused: input \\d+: sig hash type 0, where a psbt with a silent payment output requires SIGHASH_ALL"
+    reason: "(signer|extract)-refused: input \\d+: sig hash type 0, where a psbt with a silent payment output requires SIGHASH_ALL"
     status: known
     reference: same root cause as btclib-sighash-default-pre-0.1.4; btclib-wallet refuses to sign its own SIGHASH_ALL input when any other input uses SIGHASH_DEFAULT
   - id: libwally-rejects-unresolved

@@ -20,7 +20,7 @@ from embit.base import EmbitError
 from bip375_interop.coordinator import assert_created_inputs, assert_resolution_preserves_signatures
 from bip375_interop.engine import _assert_phase_contract
 from bip375_interop.errors import InteropError
-from bip375_interop.psbt_maps import DiffSummary, merge_psbts, parse_psbt, semantic_diff
+from bip375_interop.psbt_maps import DiffSummary, PsbtMap, PsbtV2, merge_psbts, parse_psbt, semantic_diff
 from bip375_interop.suites import scenario_rounds
 from bip375_interop.test_seeds import mnemonic_for
 from bip375_interop.verification import VerificationError, require_input_utxos
@@ -59,6 +59,33 @@ class Hop:
     participant: str | None = None
     phase: str | None = None   # old engine phase the diff is checked against
 
+
+
+_FINAL_KEYS = (b"\x07", b"\x08")  # PSBT_IN_FINAL_SCRIPTSIG, PSBT_IN_FINAL_SCRIPTWITNESS
+
+
+def restore_pruned_final_inputs(before: bytes, after: bytes) -> tuple[bytes, list[int]]:
+    """Put back the fields a coordinator pruned from inputs that were already finalized.
+
+    BIP-174 lets whoever handles a finalized input drop its now redundant signing
+    fields. When the final scriptSig and witness are unchanged that is not a change
+    to the signed transaction, so the pruned fields are restored before the confirm
+    hop's invariants and merge. Returns the restored PSBT and the input indexes.
+    """
+
+    old, new = parse_psbt(before), parse_psbt(after)
+    inputs, pruned = [], []
+    for index, (was, now) in enumerate(zip(old.inputs, new.inputs)):
+        finals = [(was.get(key), now.get(key)) for key in _FINAL_KEYS]
+        finalized = any(a is not None for a, _ in finals) and all(a == b for a, b in finals)
+        present = {entry.key for entry in now.entries}
+        missing = tuple(entry for entry in was.entries if entry.key not in present)
+        if finalized and missing:
+            inputs.append(PsbtMap(now.entries + missing))
+            pruned.append(index)
+        else:
+            inputs.append(now)
+    return PsbtV2(new.globals, tuple(inputs), new.outputs).serialize(), pruned
 
 def _resolves_outputs(produced: bytes, diff: DiffSummary) -> bool:
     """Whether a contribution also added the script of a silent payment output."""
@@ -303,6 +330,9 @@ class _CaseRun:
             self.current = produced
             return
         if hop.kind == "confirm":
+            produced, pruned = restore_pruned_final_inputs(self.current, produced)
+            if pruned:
+                record["note"] = "pruned finalized inputs " + ", ".join(map(str, pruned))
             assert_resolution_preserves_signatures(self.current, produced)
         merged, _ = merge_psbts(self.current, produced, "strict")
         if hop.kind == "signer":
