@@ -108,13 +108,27 @@ pub fn provider_table(ui: &mut egui::Ui, providers: &[Provider]) {
                 });
                 for role in ROLES {
                     let claimed = provider.roles.iter().any(|claimed| claimed == role);
-                    one_line(ui, if claimed { RichText::new("\u{25CF}").strong() } else { RichText::new("\u{00B7}").weak() })
+                    role_mark(ui, claimed)
                         .on_hover_text(if claimed { format!("claims {role}") } else { format!("does not claim {role}") });
                 }
                 ui.end_row();
             }
         });
     });
+}
+
+/// A painted dot: filled for a claimed role, a faint small one otherwise. Painted rather
+/// than a glyph because egui's default font has no filled-circle character.
+fn role_mark(ui: &mut egui::Ui, claimed: bool) -> egui::Response {
+    let size = egui::vec2(12.0, ui.text_style_height(&egui::TextStyle::Body));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let visuals = ui.visuals();
+    if claimed {
+        ui.painter().circle_filled(rect.center(), 4.5, visuals.strong_text_color());
+    } else {
+        ui.painter().circle_filled(rect.center(), 1.5, visuals.weak_text_color());
+    }
+    response
 }
 
 /// A label that never wraps, so a narrow cell cannot stack its letters vertically.
