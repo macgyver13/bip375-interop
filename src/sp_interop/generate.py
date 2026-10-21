@@ -18,6 +18,7 @@ from typing import Any, Mapping
 from bip375_interop.errors import ConfigurationError
 
 from .case import CaseSpec
+from .hops import plan
 from .manifest import ProviderEntry, ProviderManifest, Registry
 from .roles import Role
 
@@ -97,6 +98,13 @@ def _axes(catalog: Catalog, count: int) -> list[tuple[str, tuple[Any, ...]]]:
     return [(name, values[name]) for name in DIMENSIONS]
 
 
+def _scheduled(row: Row, catalog: Catalog) -> set[str]:
+    """The participants the case's plan gives a contribute or sign hop."""
+
+    return {hop.participant for hop in plan(_spec("row", row, catalog, 0), False)
+            if hop.kind == "signer" and hop.phase in ("contribute", "sign")}
+
+
 def reject_reasons(row: Row, catalog: Catalog) -> list[str]:
     """The constraints ``row`` breaks; an empty list means some installed manifests can play it."""
 
@@ -104,8 +112,6 @@ def reject_reasons(row: Row, catalog: Catalog) -> list[str]:
     reasons = []
     for n in range(1, count + 1):
         signer = row[f"signer-{n}"]
-        if not catalog.claims(signer, Role.CONTRIBUTE, Role.SIGN):
-            reasons.append("contribute-sign")
         if row["mode"] == "per-input" and not catalog.has(signer, "per-input-share"):
             reasons.append("per-input-share")
         if count == 2 and not catalog.has(signer, "co-owner"):
@@ -133,6 +139,12 @@ def reject_reasons(row: Row, catalog: Catalog) -> list[str]:
         reasons.append("label-recipient")
     if row["outputs"] == "sp-2" and not catalog.has(row["coordinator"], "multi-recipient"):
         reasons.append("multi-recipient")
+    if not reasons:
+        # Building the plan needs a valid case, so only rows the checks above keep get here.
+        scheduled = _scheduled(row, catalog)
+        for n in range(1, count + 1):
+            if NAMES[n - 1] in scheduled and not catalog.claims(row[f"signer-{n}"], Role.CONTRIBUTE, Role.SIGN):
+                reasons.append("contribute-sign")
     return reasons
 
 
