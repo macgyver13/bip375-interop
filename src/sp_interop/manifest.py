@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,7 +22,8 @@ from .roles import Role, roles_from_operations
 KINDS = ("device", "library", "app", "validator", "node")
 PYTHONS = ("harness", "btclib")
 _ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-_FIELDS = {"id", "name", "kind", "kit", "checkout", "launch", "roles", "features", "requires"}
+_FIELDS = {"id", "name", "kind", "kit", "checkout", "launch", "roles", "features", "requires",
+           "requires_command"}
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class ProviderManifest:
     roles: tuple[Role, ...]
     features: tuple[str, ...]
     requires: tuple[str, ...] = ()
+    requires_command: tuple[str, ...] = ()
     path: Path | None = None
 
     @classmethod
@@ -90,10 +93,16 @@ class ProviderManifest:
         requires = value.get("requires", [])
         if not isinstance(requires, list) or not all(isinstance(item, str) and item for item in requires):
             raise fail("requires", "must be a list of paths inside the checkout")
+        # A probe argv that must exit 0 before the provider counts as installed, e.g. [docker, info].
+        requires_command = value.get("requires_command", [])
+        if not isinstance(requires_command, list) or not all(
+                isinstance(item, str) and item for item in requires_command):
+            raise fail("requires_command", "must be an argv list of strings (empty for none)")
         return cls(
             id=provider_id, name=value["name"], kind=value["kind"], kit=kit,
             checkout=checkout, launch=_parse_launch(value["launch"], fail),
-            roles=parsed_roles, features=tuple(features), requires=tuple(requires), path=path,
+            roles=parsed_roles, features=tuple(features), requires=tuple(requires),
+            requires_command=tuple(requires_command), path=path,
         )
 
     @classmethod
@@ -215,6 +224,8 @@ class Registry:
             for relative in manifest.requires:
                 if not (path / relative).exists():
                     return f"not built: {path / relative} is missing"
+        if manifest.requires_command and not _probe_succeeds(manifest.requires_command):
+            return f"{manifest.requires_command[0]} unavailable"
         launch = manifest.launch
         if launch.module is not None:
             if launch.python == "btclib":
@@ -229,6 +240,14 @@ class Registry:
         program = argv[0]
         exists = Path(program).exists() if os.sep in program else shutil.which(program) is not None
         return None if exists else "launch target missing"
+
+
+def _probe_succeeds(argv: tuple[str, ...]) -> bool:
+    try:
+        done = subprocess.run(list(argv), capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
 
 
 def _module_exists(root: Path, module: str) -> bool:
