@@ -58,10 +58,10 @@ def test_default_id_is_stable_and_ignores_spelled_out_defaults():
 
 
 def test_explicit_id_is_not_part_of_the_canonical_form():
-    spec = CaseSpec.from_yaml("id: pw-001\n" + SPEC)
-    assert spec.case_id == "pw-001"
+    spec = CaseSpec.from_yaml("id: pairwise-1\n" + SPEC)
+    assert spec.case_id == "pairwise-1"
     assert spec.canonical() == CaseSpec.from_yaml(SPEC).canonical()
-    assert b"pw-001" not in spec.canonical()
+    assert b"pairwise-1" not in spec.canonical()
 
 
 def test_any_change_changes_the_id():

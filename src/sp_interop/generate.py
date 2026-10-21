@@ -265,10 +265,10 @@ def _spec(case_id: str, row: Row, catalog: Catalog, seed: int) -> CaseSpec:
 
 
 def pairwise(registry: Registry, focus: str | None = None, seed: int = 0) -> list[CaseSpec]:
-    """The covering rows as case specs, ids ``pw-001`` onward in generation order."""
+    """The covering rows as case specs, ids ``pairwise-1`` onward in generation order."""
 
     catalog = Catalog.of(registry)
-    return [_spec(f"pw-{n:03d}", row, catalog, seed)
+    return [_spec(f"pairwise-{n}", row, catalog, seed)
             for n, row in enumerate(covering_rows(registry, focus, seed), 1)]
 
 

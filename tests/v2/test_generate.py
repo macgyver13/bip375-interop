@@ -69,7 +69,7 @@ def test_seed_is_reproducible_and_ids_follow_generation_order(tmp_path):
     first = [case.to_yaml() for case in gen.pairwise(reg, "btc", 7)]
     assert first == [case.to_yaml() for case in gen.pairwise(reg, "btc", 7)]
     ids = [case.case_id for case in gen.pairwise(reg, "btc")]
-    assert ids == [f"pw-{n:03d}" for n in range(1, len(ids) + 1)]
+    assert ids == [f"pairwise-{n}" for n in range(1, len(ids) + 1)]
 
 
 def test_specs_round_trip_and_balance_the_fee(tmp_path):
