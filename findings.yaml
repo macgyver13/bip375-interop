@@ -13,3 +13,33 @@ rules:
     reason: "sig hash type 0, where a psbt with a silent payment output requires SIGHASH_ALL"
     status: known
     reference: docs/runbook.md, btclib-wallet applies the SIGHASH_ALL rule from before BIP-375 0.1.4
+  - id: libwally-rejects-unresolved
+    class: judge-split
+    provider: psbtlab-libwally
+    reason: "known behaviour libwally-rejects-unresolved"
+    status: known
+    reference: src/bip375_interop/interop_lab.py (libwally-rejects-unresolved, the native-parse allowance); interop-lab/README.md
+  - id: libwally-drops-zero-tx-modifiable
+    class: judge-split
+    provider: psbtlab-libwally
+    reason: "known behaviour libwally-drops-zero-tx-modifiable"
+    status: known
+    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
+  - id: libwally-drops-taproot-sighash-all
+    class: judge-split
+    provider: psbtlab-libwally
+    reason: "known behaviour libwally-drops-taproot-sighash-all"
+    status: known
+    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
+  - id: libwally-drops-taproot-sighash-default
+    class: judge-split
+    provider: psbtlab-libwally
+    reason: "known behaviour libwally-drops-taproot-sighash-default"
+    status: known
+    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
+  - id: rust-psbt-v2-adds-empty-script
+    class: judge-split
+    provider: psbtlab-rust-psbt-v2
+    reason: "known behaviour rust-psbt-v2-adds-empty-script"
+    status: known
+    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
