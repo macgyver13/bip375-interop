@@ -4,19 +4,29 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
 from .config import _load_yaml, load_config
 from .errors import InteropError
+from .models import HarnessConfig
 
 FETCHED_NAME = "interop.fetched.yaml"
 
 
 class FetchError(InteropError):
     pass
+
+
+@dataclass(frozen=True)
+class FetchStep:
+    name: str
+    source: dict[str, Any]
+    revision: str
+    dest: Path
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -76,20 +86,21 @@ def _clone(dest: Path, source: dict[str, Any], rev: str) -> bool:
     return True
 
 
-def fetch(
-    config_path: Path, sources_path: Path, checkouts_dir: Path, in_place: bool = False
-) -> tuple[Path, list[str]]:
-    """Clone the profile's checkouts and write a config that points at them.
+def plan_fetch(
+    config: HarnessConfig, sources_path: Path, checkouts_dir: Path, in_place: bool = False,
+    only: Iterable[str] = (),
+) -> list[FetchStep]:
+    """Where each checkout would be cloned from, at which commit, and to where. Clones nothing."""
 
-    With ``in_place``, each is cloned at the path the profile already names, so no new
-    config is written and the profile itself is returned.
-    """
-
-    config = load_config(config_path)
+    names = tuple(only)
+    unknown = [name for name in names if name not in config.checkouts]
+    if unknown:
+        raise FetchError(f"not in this profile: {', '.join(unknown)}")
     sources = load_sources(sources_path)
-    raw = _load_yaml(config_path)
-    fetched = []
+    steps = []
     for name, checkout in config.checkouts.items():
+        if names and name not in names:
+            continue
         rev = checkout.revision
         if not rev or "," in rev:
             raise FetchError(f"{name}: needs a single pinned commit in the lock, got {rev!r}")
@@ -99,9 +110,28 @@ def fetch(
             dest = checkout.path.resolve()
         else:
             dest = (checkouts_dir / f"{name}@{rev[:12]}").resolve()
-        if _clone(dest, sources[name], rev):
-            fetched.append(name)
-        raw["checkouts"][name]["path"] = str(dest)
+        steps.append(FetchStep(name, sources[name], rev, dest))
+    return steps
+
+
+def fetch(
+    config_path: Path, sources_path: Path, checkouts_dir: Path, in_place: bool = False,
+    only: Iterable[str] = (),
+) -> tuple[Path, list[str]]:
+    """Clone the profile's checkouts and write a config that points at them.
+
+    With ``in_place``, each is cloned at the path the profile already names, so no new
+    config is written and the profile itself is returned. With ``only``, just those
+    checkouts are cloned and the others keep their configured paths.
+    """
+
+    config = load_config(config_path)
+    raw = _load_yaml(config_path)
+    fetched = []
+    for step in plan_fetch(config, sources_path, checkouts_dir, in_place, only):
+        if _clone(step.dest, step.source, step.revision):
+            fetched.append(step.name)
+        raw["checkouts"][step.name]["path"] = str(step.dest)
     if in_place:
         return config_path, fetched
     out = config_path.parent / FETCHED_NAME

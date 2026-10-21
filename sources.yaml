@@ -35,6 +35,7 @@ caravan: https://github.com/jvgelder/caravan.git
 spdk: https://github.com/macgyver13/spdk.git
 embit: https://github.com/macgyver13/embit.git
 btclib: https://github.com/btclib-org/btclib-wallet.git
+bip375-reference: https://github.com/bitcoin/bips.git
 sparrow:
   url: https://github.com/sparrowwallet/sparrow.git
   urls:

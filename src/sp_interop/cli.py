@@ -12,12 +12,15 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from bip375_interop.build import build
 from bip375_interop.checkouts import inspect_checkout
 from bip375_interop.config import load_config
 from bip375_interop.errors import ConfigurationError, InteropError
+from bip375_interop.fetch import fetch, plan_fetch
 
 from . import vectors as vector_tier
 from .case import CaseSpec
+from .compare import compare as compare_reports, render_text
 from .contract import ProviderClient
 from .findings import Finding, exit_code, load_rules, match
 from .generate import coverage_gaps, pairwise
@@ -25,7 +28,7 @@ from .hops import TX_VERIFY, judge_ids, run_case
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
 from .pool import Pool
 from .prevouts import backend_for
-from .report import build_report, write_report
+from .report import build_report, validate_report, write_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,10 +67,15 @@ def _parser() -> argparse.ArgumentParser:
     gate.add_argument("--dry-run", action="store_true",
                       help="print the cases and gaps; run nothing")
     init = commands.add_parser("init", help="fetch and build kit checkouts")
-    init.add_argument("--kit", action="store_true")
+    init.add_argument("--kit", action="store_true", required=True)
+    init.add_argument("--dry-run", action="store_true",
+                      help="print the fetch and build steps without running them")
+    init.add_argument("--in-place", action="store_true",
+                      help="clone into the paths the config names instead of .checkouts/")
     compare = commands.add_parser("compare", help="diff against a published matrix")
     compare.add_argument("report", type=Path)
     compare.add_argument("--published", type=Path, required=True)
+    compare.add_argument("--json", action="store_true")
     fuzz = commands.add_parser("fuzz", help="seeded random cases")
     fuzz.add_argument("--seed", required=True)
     fuzz.add_argument("--budget", required=True)
@@ -338,6 +346,54 @@ def _provider_check(registry: Registry, manifest_path: Path) -> int:
     return 1 if failed else 0
 
 
+def _kit_checkouts(registry: Registry) -> tuple[str, ...]:
+    """The baseline kit's checkouts: each kit provider's. tx-verify has no checkout of its own,
+    and spdk's build plan builds it, so it comes along with the spdk checkout."""
+
+    return tuple(dict.fromkeys(
+        entry.manifest.checkout for entry in registry.providers.values()
+        if entry.manifest.kit and entry.manifest.checkout is not None
+    ))
+
+
+def _init(args: argparse.Namespace) -> int:
+    """Fetch and build the kit's checkouts; with --dry-run, print the steps instead."""
+
+    config = load_config(args.config)
+    names = _kit_checkouts(Registry.load(REPO_ROOT, config))
+    sources = REPO_ROOT / "sources.yaml"
+    checkouts_dir = REPO_ROOT / ".checkouts"
+    if args.dry_run:
+        steps = plan_fetch(config, sources, checkouts_dir, args.in_place, names)
+        print(json.dumps({
+            "fetch": [{"checkout": step.name, "url": step.source["url"],
+                       "revision": step.revision, "path": str(step.dest)} for step in steps],
+            "build": list(names),
+        }, indent=2))
+        return 0
+    out, fetched = fetch(args.config, sources, checkouts_dir, args.in_place, names)
+    built = build(load_config(out), names)
+    print(json.dumps({"config": str(out), "fetched": fetched, "built": built}, indent=2))
+    return 0
+
+
+def _load_report(path: Path) -> dict:
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigurationError(f"failed to read {path}: {exc}") from exc
+    validate_report(report)
+    return report
+
+
+def _compare(args: argparse.Namespace) -> int:
+    """Exit 0 when every shared case matches the published run, 1 otherwise."""
+
+    result = compare_reports(_load_report(args.report), _load_report(args.published))
+    print(json.dumps(result, indent=2) if args.json else render_text(result))
+    return 1 if result["different"] or not result["shared"] else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command in ("vectors", "provider-check"):
@@ -349,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         except InteropError as exc:
             print(f"sp-interop: {exc}", file=sys.stderr)
             return 2
-    if args.command not in ("providers", "case", "gate"):
+    if args.command not in ("providers", "case", "gate", "init", "compare"):
         # Filled in by later milestones (see docs/interop-v2-design.md).
         print(f"sp-interop: {args.command}: not implemented in this milestone", file=sys.stderr)
         return 2
@@ -358,6 +414,10 @@ def main(argv: list[str] | None = None) -> int:
             return _case_run(args)
         if args.command == "gate":
             return _gate(args)
+        if args.command == "init":
+            return _init(args)
+        if args.command == "compare":
+            return _compare(args)
         registry = Registry.load(REPO_ROOT, load_config(args.config))
         return _providers(registry, args.json, args.hello)
     except InteropError as exc:
