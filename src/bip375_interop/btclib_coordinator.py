@@ -27,7 +27,10 @@ from btclib_wallet.tx_builder import build_psbt
 
 def create(manifest_path: str, out_path: str) -> None:
     manifest = json.loads(Path(manifest_path).read_text())
+    Path(out_path).write_bytes(create_psbt(manifest).serialize())
 
+
+def create_psbt(manifest: dict) -> Psbt:
     inputs: list[PsbtIn] = []
     for inp in manifest.get("inputs", []):
         txid_hex = inp["txid"]
@@ -98,8 +101,7 @@ def create(manifest_path: str, out_path: str) -> None:
     # Set modifiable flags
     psbt_v2.tx_modifiable = INPUTS_MODIFIABLE | OUTPUTS_MODIFIABLE
     psbt_v2.assert_valid()
-
-    Path(out_path).write_bytes(psbt_v2.serialize())
+    return psbt_v2
 
 
 def resolve(config_path: str, in_path: str, out_path: str) -> None:

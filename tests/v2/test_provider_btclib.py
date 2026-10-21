@@ -1,0 +1,73 @@
+import base64
+
+from bip375_interop.psbt_maps import parse_psbt
+from sp_interop.commitment import commitment
+from sp_interop.recipients import recipient
+
+from .shim_cases import btclib_send, prevouts_for, sp_output
+
+
+def test_hello_reports_capabilities_and_implementation(start_provider):
+    client = start_provider("btclib")
+    capabilities = client.capabilities
+    assert set(capabilities["roles"]) == {
+        "create", "contribute", "resolve", "sign", "finalize", "extract", "judge", "receive"}
+    assert capabilities["psbtVersions"] == [2]
+    assert capabilities["scriptTypes"] == ["p2wpkh", "p2tr-keypath"]
+    implementation = client.implementation
+    assert implementation["name"] == "btclib-wallet"
+    assert implementation["version"]
+    assert len(implementation["sourceRevision"]) == 40
+    assert implementation["artifactDigest"].startswith("sha256:")
+
+
+def test_single_owner_send_end_to_end(start_provider):
+    client = start_provider("btclib")
+    steps = btclib_send(client, [sp_output("recipient-a", 99_000)])
+    created = parse_psbt(base64.b64decode(steps["create"]))
+    assert created.outputs[0].get(b"\x09") is not None
+    # The commitment holds from creation through signing.
+    assert commitment(base64.b64decode(steps["sp-sign"])) == commitment(created)
+    resolved = parse_psbt(base64.b64decode(steps["sp-resolve"]))
+    assert resolved.outputs[0].get(b"\x04").startswith(b"\x51\x20")
+    assert bytes.fromhex(steps["tx"])
+
+    for stage, psbt in (("final", steps["sp-sign"]), ("create", steps["create"])):
+        result = client.call("judge", {"psbt": psbt, "stage": stage})
+        assert result.ok and result.output["verdict"] == "accept", (stage, result.output)
+    result = client.call("judge", {"tx": steps["tx"], "stage": "final-tx"})
+    assert result.output["verdict"] == "n/a"
+
+
+def test_commitment_mismatch_is_rejected(start_provider):
+    client = start_provider("btclib")
+    steps = btclib_send(client, [sp_output("recipient-a", 99_000)])
+    for operation in ("sp-contribute", "sp-resolve", "sp-sign"):
+        result = client.call(operation, {"psbt": steps["create"], "commitment": "00" * 32})
+        assert result.status == "rejected"
+        assert result.error["class"] == "commitment-mismatch"
+
+
+def test_judge_rejects_a_tampered_output_script(start_provider):
+    client = start_provider("btclib")
+    steps = btclib_send(client, [sp_output("recipient-a", 99_000)])
+    raw = base64.b64decode(steps["sp-resolve"])
+    script = parse_psbt(raw).outputs[0].get(b"\x04")
+    tampered = raw.replace(script, script[:-1] + bytes([script[-1] ^ 1]))
+    result = client.call("judge", {"psbt": base64.b64encode(tampered).decode(), "stage": "resolve"})
+    assert result.output["verdict"] == "reject"
+
+
+def test_scan_finds_plain_and_labeled_outputs(start_provider):
+    client = start_provider("btclib")
+    steps = btclib_send(client, [sp_output("rcpt-1", 60_000), sp_output("rcpt-1", 39_000, label=3),
+                                 sp_output("recipient-a", 500)])
+    rcpt = recipient("rcpt-1")
+    payload = {"tx": steps["tx"], "prevouts": prevouts_for(steps["tx"]), "recipients": [
+        {"id": "rcpt-1", "scan_sk": rcpt.scan_sk.hex(), "spend_pk": rcpt.spend_pk.hex(),
+         "labels": [3]}]}
+    result = client.call("scan", payload)
+    assert result.ok, result.error
+    found = sorted(result.output["found"], key=lambda item: item["vout"])
+    assert found == [{"recipient": "rcpt-1", "vout": 0, "amount_sat": 60_000},
+                     {"recipient": "rcpt-1", "vout": 1, "amount_sat": 39_000, "label": 3}]
