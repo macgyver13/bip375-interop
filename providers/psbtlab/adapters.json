@@ -1,0 +1,35 @@
+{
+  "schema": "psbt-lab.adapters/0.1",
+  "adapters": [
+    {
+      "id": "rust-psbt-v2",
+      "command": "docker",
+      "args": [
+        "run", "--rm", "-i", "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges:true", "psbt-interop-lab/rust-psbt-v2:0.1.0"
+      ],
+      "timeoutMs": 10000,
+      "expected": {
+        "name": "rust-psbt-v2",
+        "version": "0.1.0",
+        "sourceRevision": "rust-psbt/psbt-v2-0.3.0@8ca657c333b6b391f2501e8b31627ccbb6a67f66",
+        "artifactDigest": "sha256:67746b354266dc6c85cf08a5880cc0aa1e9cc78ce41b9681a50a78aba816913d"
+      }
+    },
+    {
+      "id": "libwally",
+      "command": "docker",
+      "args": [
+        "run", "--rm", "-i", "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges:true", "psbt-interop-lab/libwally:1.5.4"
+      ],
+      "timeoutMs": 10000,
+      "expected": {
+        "name": "libwally-core",
+        "version": "1.5.4",
+        "sourceRevision": "libwally-core-release_1.5.4@c5591834b3ae4ee4c7db9e537a9c19104ab4bf0c",
+        "artifactDigest": "sha256:ab7482f0be2e7076617d7802646766714ca6180ee73ef7ebd016fe3731bc3558"
+      }
+    }
+  ]
+}

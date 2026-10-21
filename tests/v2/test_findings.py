@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from bip375_interop.errors import ConfigurationError
@@ -75,3 +77,21 @@ def test_duplicate_rule_ids(tmp_path):
                     "  - {id: a, class: spend-fail, status: known}\n")
     with pytest.raises(ConfigurationError, match="unique"):
         load_rules(path)
+
+
+BRIDGE_LABELS = {
+    "psbtlab-libwally": ("libwally-rejects-unresolved", "libwally-drops-zero-tx-modifiable",
+                         "libwally-drops-taproot-sighash-all", "libwally-drops-taproot-sighash-default"),
+    "psbtlab-rust-psbt-v2": ("rust-psbt-v2-adds-empty-script",),
+}
+
+
+@pytest.mark.parametrize("provider,label", [
+    (provider, label) for provider, labels in BRIDGE_LABELS.items() for label in labels
+])
+def test_every_label_the_bridge_emits_matches_a_known_rule(provider, label):
+    rules = load_rules(Path(__file__).resolve().parents[2] / "findings.yaml")
+    finding = Finding("judge-split", provider, "judge", 1,
+                      f"{provider}: rejects (roundtrip changed x (known behaviour {label}))", "c")
+    [matched] = match([finding], rules)
+    assert matched.rule is not None and matched.rule.status == "known"

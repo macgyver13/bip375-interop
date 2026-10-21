@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -149,3 +150,26 @@ def test_missing_roles():
     manifest = ProviderManifest.from_dict(MANIFEST)
     capabilities = {"operations": ["hello", "reset", "sp-contribute", "sp-resolve", "sp-sign"]}
     assert missing_roles(manifest, capabilities) == (Role.SPEND,)
+
+
+@pytest.mark.parametrize("probe,reason", [
+    ([sys.executable, "-c", "pass"], None),
+    (["sp-interop-missing-runtime", "info"], "sp-interop-missing-runtime unavailable"),
+    ([sys.executable, "-c", "raise SystemExit(1)"], f"{sys.executable} unavailable"),
+])
+def test_requires_command_must_exit_zero_for_installed(tmp_path, probe, reason):
+    _write(tmp_path, "probed", "\n".join([
+        "id: probed", "name: probed", "kind: validator", "kit: false", "checkout: null",
+        f"launch: {json.dumps({'argv': [sys.executable]})}", "roles: [judge]", "features: []",
+        f"requires_command: {json.dumps(probe)}",
+    ]) + "\n")
+    entry = Registry.load(tmp_path, _config()).get("probed")
+    assert entry.installed is (reason is None)
+    assert entry.reason == reason
+
+
+def test_psbtlab_bridge_manifests_load_only_when_opted_in():
+    default = Registry.load(REPO, _config())
+    opted = Registry.load(REPO, _config(), include_psbtlab=True)
+    assert not [provider_id for provider_id in default.providers if provider_id.startswith("psbtlab-")]
+    assert {"psbtlab-rust-psbt-v2", "psbtlab-libwally"} <= set(opted.providers)
