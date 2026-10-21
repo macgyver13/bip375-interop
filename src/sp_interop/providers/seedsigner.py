@@ -4,22 +4,23 @@ SeedSigner's signer is an in-process library (embit's silent payments), so there
 child to keep warm: this shim calls ``signer_worker.SeedSignerWorker`` directly.
 SeedSigner signs as sole owner only, so a co-owned send is out of scope here.
 
-TODO: the worker takes no phase. One call writes the shares, the output scripts and the
-signatures, so a contribute or sign hop signs early and the engine's phase contract
-reports it. Only a sole-owner resolve-sign hop is a valid use of this shim today.
+Only resolve is exposed. The worker writes the shares, the output scripts and the
+signatures in one call, so a contribute or sign hop would sign early and fail the
+engine's phase contract. BIP-376 spend is untested, so it is not claimed.
 """
 
 from __future__ import annotations
 
 from bip375_interop.signer_worker import SeedSignerWorker, WorkerRequestError
+from bip375_interop.test_seeds import TEST_MNEMONICS
 
 from ..contract import ProviderRejected, serve
 from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation
 
-OPERATIONS = ("hello", "reset", "sp-contribute", "sp-resolve", "sp-sign", "sp-spend")
+OPERATIONS = ("hello", "reset", "sp-resolve")
 # TODO: p2tr-keypath is not exercised against the upstream signer yet.
 SCRIPT_TYPES = ("p2wpkh",)
-FEATURES = ("global-share", "sighash-default", "bip376")
+FEATURES = ("global-share", "sighash-default")
 
 
 class SeedSignerProvider:
@@ -28,22 +29,25 @@ class SeedSignerProvider:
         self.mnemonic: str | None = None
 
     def handlers(self) -> dict:
-        handlers = {"hello": lambda payload: hello(OPERATIONS, SCRIPT_TYPES, FEATURES),
-                    "reset": self.reset}
-        for operation in ("sp-contribute", "sp-resolve", "sp-sign", "sp-spend"):
-            handlers[operation] = self.process
-        return handlers
+        return {"hello": lambda payload: hello(OPERATIONS, SCRIPT_TYPES, FEATURES),
+                "reset": self.reset,
+                "sp-resolve": self.resolve}
 
     def reset(self, payload: dict) -> dict:
         mnemonic = payload.get("mnemonic")
-        if not isinstance(mnemonic, str) or not mnemonic:
-            raise ProviderRejected("invalid-request", "reset needs a mnemonic")
+        if mnemonic not in TEST_MNEMONICS.values():
+            raise ProviderRejected("unknown-seed", "the signer loads published test mnemonics only")
         self.mnemonic = mnemonic
         return {}
 
-    def process(self, payload: dict) -> dict:
+    def resolve(self, payload: dict) -> dict:
         if payload.get("as") == "coordinator":
             raise ProviderRejected("unsupported-coordinator", "a signer is never a coordinator")
+        capabilities = self.worker.capabilities()
+        if not capabilities.plain_bip375:
+            # A missing runtime is this provider failing, not the PSBT being refused.
+            raise RuntimeError(
+                f"SeedSigner BIP-375 runtime is unavailable: {capabilities.unavailable_reason}")
         raw = checked_psbt(payload)
         if self.mnemonic is None:
             raise ProviderRejected("no-seed", "reset with a mnemonic before signing")

@@ -8,5 +8,5 @@ launch:
   python: harness
   module: sp_interop.providers.seedsigner
   env: {SP_INTEROP_CHECKOUT: "{checkout}"}
-roles: [contribute, resolve, sign, spend]
-features: [global-share, sighash-default, bip376]
+roles: [resolve]
+features: [global-share, sighash-default]
