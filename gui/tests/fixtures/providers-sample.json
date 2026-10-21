@@ -1,0 +1,40 @@
+{
+  "providers": {
+    "bip375-reference": {
+      "name": "BIP-375 reference validator",
+      "kind": "validator",
+      "kit": true,
+      "installed": true,
+      "reason": null,
+      "roles": ["judge"],
+      "features": []
+    },
+    "btclib": {
+      "name": "btclib",
+      "kind": "library",
+      "kit": true,
+      "installed": true,
+      "reason": null,
+      "roles": ["create", "contribute", "resolve", "sign", "finalize", "extract", "judge", "receive"],
+      "features": ["global-share", "per-input-share"]
+    },
+    "coldcard": {
+      "name": "Coldcard simulator",
+      "kind": "device",
+      "kit": false,
+      "installed": false,
+      "reason": "checkout coldcard is not present",
+      "roles": ["contribute", "resolve", "sign", "spend"],
+      "features": ["per-input-share", "co-owner", "sighash-default"]
+    },
+    "spdk": {
+      "name": "SPDK",
+      "kind": "library",
+      "kit": false,
+      "installed": true,
+      "reason": null,
+      "roles": ["finalize", "extract", "receive"],
+      "features": []
+    }
+  }
+}
