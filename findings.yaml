@@ -45,9 +45,9 @@ rules:
     provider: psbtlab-libwally
     reason: "known behaviour libwally-drops-taproot-sighash-all"
     status: known
-    title: "libwally drops SIGHASH_ALL on taproot inputs"
-    detail: "A round trip through libwally loses the SIGHASH_ALL sighash type on taproot inputs. The harness counts this as a known change."
-    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
+    title: "libwally prunes signing fields from finalized inputs"
+    detail: "On an input that already has a final witness, libwally omits its signing fields, including PSBT_IN_SIGHASH_TYPE, when it serializes. This is deliberate BIP-174 finalized-input handling, not a taproot sighash bug: a taproot input with SIGHASH_ALL and no final witness round-trips intact."
+    reference: libwally-core src/psbt.c push_psbt_input (signing fields are written only when the input has no final witness or scriptSig, citing BIP-174); diagnosis 2026-10-21
   - id: libwally-drops-taproot-sighash-default
     class: judge-split
     provider: psbtlab-libwally
