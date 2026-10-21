@@ -9,9 +9,11 @@ use url::Url;
 
 mod v2;
 mod v2_cases;
+mod v2_history;
 mod v2_overview;
 mod v2_providers;
 mod v2_report;
+mod v2_rules;
 
 const PROFILES: [(&str, &str); 5] = [
     ("BIP-375 baseline", "baseline/interop.yaml"),

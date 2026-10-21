@@ -4,10 +4,13 @@
 //! A report written with an `overview` block shows that block. A report without one
 //! gets the same structure computed from its cases and findings.
 
+use crate::v2::value_text;
+use crate::v2_history;
 use crate::v2_report::{Case, Finding, Report, Run};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, vec2};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// Muted green for clean cases and the explained verdict.
 const CLEAN: Color32 = Color32::from_rgb(110, 170, 120);
@@ -122,6 +125,8 @@ pub struct Actions {
     pub show_cases: bool,
     pub case: Option<String>,
     pub toggle_cause: Option<String>,
+    pub pick_run: Option<PathBuf>,
+    pub more_history: bool,
 }
 
 /// The overview a report carries, or the same structure computed from its cases.
@@ -323,7 +328,7 @@ fn grid(report: &Report) -> Grid {
 }
 
 /// The run id, or the file's name for a report that does not record one.
-fn run_id(run: &Run, report: &Report) -> String {
+pub fn run_id(run: &Run, report: &Report) -> String {
     if report.run_id.is_empty() {
         run.name()
     } else {
@@ -331,14 +336,33 @@ fn run_id(run: &Run, report: &Report) -> String {
     }
 }
 
+/// The run picker lists this many of the newest runs.
+const PICKER_RUNS: usize = 10;
+
+/// The runs the picker lists: the newest few, in the order given (newest first).
+pub fn picker_runs(runs: &[Run]) -> &[Run] {
+    &runs[..runs.len().min(PICKER_RUNS)]
+}
+
+/// The run's one-line summary: mode, seed for a fuzz run, case count and start time.
+pub fn picker_label(report: &Report) -> String {
+    let mut parts = vec![mode_label(report)];
+    if let (Some(fuzz), "fuzz") = (&report.fuzz, report.mode.as_str()) {
+        parts.push(format!("seed {}", value_text(&fuzz.seed)));
+    }
+    parts.push(format!("{} cases", report.cases.len()));
+    parts.push(v2_history::started_text(&report.started));
+    parts.join(" · ")
+}
+
 /// Paints the overview for one run's report. Its clicks come back in the result.
-pub fn show(ui: &mut egui::Ui, run: &Run, report: &Report, open_causes: &BTreeSet<String>) -> Actions {
+pub fn show(ui: &mut egui::Ui, run: &Run, report: &Report, runs: &[Run], open_causes: &BTreeSet<String>) -> Actions {
     let overview = for_report(report);
     let mut actions = Actions::default();
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.strong(run_id(run, report));
-            ui.label(mode_label(report));
+            run_picker(ui, run, report, runs, &mut actions);
+            ui.weak(run_id(run, report));
             if ui.button(format!("All {} cases", overview.cases.total)).clicked() {
                 actions.show_cases = true;
             }
@@ -354,6 +378,24 @@ pub fn show(ui: &mut egui::Ui, run: &Run, report: &Report, open_causes: &BTreeSe
         });
     });
     actions
+}
+
+/// The run selector: the newest runs, then a way to the full History.
+fn run_picker(ui: &mut egui::Ui, run: &Run, report: &Report, runs: &[Run], actions: &mut Actions) {
+    egui::ComboBox::from_id_salt("v2-run-picker").selected_text(picker_label(report)).show_ui(ui, |ui| {
+        for other in picker_runs(runs) {
+            let text = match &other.report {
+                Ok(other_report) => picker_label(other_report),
+                Err(_) => format!("{} (unreadable)", other.name()),
+            };
+            if ui.selectable_label(other.dir == run.dir, text).clicked() {
+                actions.pick_run = Some(other.dir.clone());
+            }
+        }
+        if ui.selectable_label(false, "More in History…").clicked() {
+            actions.more_history = true;
+        }
+    });
 }
 
 fn verdict(ui: &mut egui::Ui, overview: &Overview) {
@@ -465,7 +507,7 @@ fn causes_column(ui: &mut egui::Ui, report: &Report, causes: &[Cause], open: &BT
     }
 }
 
-fn status_color(visuals: &egui::Visuals, status: &str) -> Color32 {
+pub fn status_color(visuals: &egui::Visuals, status: &str) -> Color32 {
     match status {
         "new" => visuals.warn_fg_color,
         "known" => KNOWN,
@@ -473,7 +515,7 @@ fn status_color(visuals: &egui::Visuals, status: &str) -> Color32 {
     }
 }
 
-fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
+pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0, color))
         .corner_radius(3.0)

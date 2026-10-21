@@ -1,11 +1,13 @@
-//! The v2 view with four screens: Providers (the registry and onboarding ladder), New run
-//! (vectors, gate or case runs), Runs (the report list, vectors summary and Case detail),
-//! and Findings (the selected run's findings and coverage gaps).
+//! The v2 view with five screens: Providers (the registry and onboarding ladder), New run
+//! (vectors, gate or case runs), Runs (one run's overview, its selected case and the case
+//! list), History (every run, filtered) and Rules (the findings.yaml rules and their hits).
 
+use crate::v2_history;
 use crate::v2_overview;
 use crate::v2_providers::{self, Provider};
 use crate::v2_report::{self, Case, Hop, Outcomes, Report, Run};
-use eframe::egui::{self, Color32, RichText, Visuals};
+use crate::v2_rules;
+use eframe::egui::{self, Align, Color32, RichText, Visuals};
 use eframe::egui::collapsing_header::CollapsingState;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -25,7 +27,8 @@ enum Tab {
     Providers,
     NewRun,
     Runs,
-    Findings,
+    History,
+    Rules,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -54,6 +57,13 @@ pub struct State {
     selected_hop: Option<usize>,
     /// Root causes the run overview has expanded, by cause key.
     open_causes: BTreeSet<String>,
+    /// The rule whose recent runs the Rules screen lists.
+    rule_open: Option<String>,
+    /// The rules in findings.yaml, read on reload.
+    rules: Option<Result<Vec<v2_rules::Rule>, String>>,
+    history: v2_history::Filter,
+    /// Set when a click selects a case. The next frame scrolls the case detail into view.
+    scroll_to_detail: bool,
     providers: Option<Result<Vec<Provider>, String>>,
     published: String,
     mode: Mode,
@@ -123,6 +133,8 @@ struct Picks {
     replay: Option<(CaseRef, bool)>,
     promote: Option<CaseRef>,
     toggle_cause: Option<String>,
+    /// A cause to expand in the run's overview, from a rule's hit on the Rules screen.
+    open_cause: Option<String>,
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
@@ -136,12 +148,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
     if state.job.is_some() {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
+    let before = state.tab;
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut state.tab, Tab::Providers, "Providers");
-        ui.selectable_value(&mut state.tab, Tab::NewRun, "New run");
-        ui.selectable_value(&mut state.tab, Tab::Runs, "Runs");
-        ui.selectable_value(&mut state.tab, Tab::Findings, "Findings");
+        for (tab, label) in [
+            (Tab::Providers, "Providers"),
+            (Tab::NewRun, "New run"),
+            (Tab::Runs, "Runs"),
+            (Tab::History, "History"),
+            (Tab::Rules, "Rules"),
+        ] {
+            ui.selectable_value(&mut state.tab, tab, label);
+        }
     });
+    // Opening Runs selects the newest run, unless a run is already on screen from this visit.
+    if state.tab == Tab::Runs && (before != Tab::Runs || state.current_run().is_none()) {
+        state.select_newest();
+    }
     status(ui, state);
     ui.separator();
     match state.tab {
@@ -162,43 +184,82 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
             }
             let mut picks = Picks::default();
             let idle = state.job.is_none();
+            let scroll = std::mem::take(&mut state.scroll_to_detail);
             let mut promote_name = std::mem::take(&mut state.promote_name);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let mut show_cases = false;
+                if state.runs.is_empty() {
+                    ui.label(format!("No runs under {}/ yet. Start a run under New run.", v2_report::RUNS_DIR));
+                }
                 if let Some(run) = state.current_run() {
-                    if let Ok(report) = &run.report {
-                        let actions = v2_overview::show(ui, run, report, &state.open_causes);
-                        show_cases = actions.show_cases;
-                        if actions.open_html {
-                            picks.open_html = Some(run.dir.clone());
+                    match &run.report {
+                        Ok(report) => {
+                            let actions = v2_overview::show(ui, run, report, &state.runs, &state.open_causes);
+                            show_cases = actions.show_cases;
+                            if actions.open_html {
+                                picks.open_html = Some(run.dir.clone());
+                            }
+                            picks.case = actions.case;
+                            picks.toggle_cause = actions.toggle_cause;
+                            picks.run = actions.pick_run;
+                            if actions.more_history {
+                                picks.tab = Some(Tab::History);
+                            }
+                            if let Some(vectors) = report.vectors.as_ref().filter(|_| report.mode == "vectors") {
+                                vectors_summary(ui, vectors);
+                            }
                         }
-                        picks.case = actions.case;
-                        picks.toggle_cause = actions.toggle_cause;
+                        Err(error) => {
+                            let color = ui.visuals().error_fg_color;
+                            ui.colored_label(color, format!("{}: {error}", run.name()));
+                        }
                     }
                 }
-                run_list(ui, state, &mut picks);
+                if let Some((run, report, case)) = state.current() {
+                    let detail = CaseDetail { run, report, case, selected_hop: state.selected_hop, idle, scroll };
+                    case_detail(ui, detail, &mut promote_name, &mut picks);
+                }
                 if let Some(Ok(report)) = state.current_run().map(|run| &run.report) {
-                    if let Some(vectors) = report.vectors.as_ref().filter(|_| report.mode == "vectors") {
-                        vectors_summary(ui, vectors);
-                    }
+                    coverage_gaps(ui, report);
                     if show_cases {
                         open_cases_section(ui.ctx(), ui.make_persistent_id(CASES_SECTION));
                     }
-                    egui::CollapsingHeader::new("Cases").id_salt(CASES_SECTION).default_open(false).show(ui, |ui| {
-                        case_list(ui, report, state.selected_case.as_deref(), &mut picks);
-                    });
-                }
-                if let Some((run, report, case)) = state.current() {
-                    let detail = CaseDetail { run, report, case, selected_hop: state.selected_hop, idle };
-                    case_detail(ui, detail, &mut promote_name, &mut picks);
+                    egui::CollapsingHeader::new(format!("All {} cases", report.cases.len()))
+                        .id_salt(CASES_SECTION)
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            case_list(ui, report, state.selected_case.as_deref(), &mut picks);
+                        });
                 }
             });
             state.promote_name = promote_name;
             state.apply(picks, root);
         }
-        Tab::Findings => {
+        Tab::History => {
+            let mut open = None;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                open = v2_history::show(ui, &mut state.history, &state.runs);
+                v2_history::unreadable(ui, &state.runs);
+            });
             let mut picks = Picks::default();
-            egui::ScrollArea::vertical().show(ui, |ui| findings_screen(ui, state, &mut picks));
+            if let Some(dir) = open {
+                picks.run = Some(dir);
+                picks.tab = Some(Tab::Runs);
+            }
+            state.apply(picks, root);
+        }
+        Tab::Rules => {
+            let mut picks = Picks::default();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if let Some(rules) = &state.rules {
+                    let hits = v2_rules::hits(&state.runs);
+                    if let Some((dir, rule)) = v2_rules::show(ui, rules, &state.runs, &hits, &mut state.rule_open) {
+                        picks.run = Some(dir);
+                        picks.open_cause = Some(rule);
+                        picks.tab = Some(Tab::Runs);
+                    }
+                }
+            });
             state.apply(picks, root);
         }
     }
@@ -208,6 +269,7 @@ impl State {
     fn reload(&mut self, root: &Path) {
         self.runs = v2_report::load_runs(root);
         self.cases = crate::v2_cases::list_cases(root);
+        self.rules = Some(v2_rules::load(root));
         self.loaded = true;
     }
 
@@ -250,9 +312,17 @@ impl State {
             self.tab = tab;
         }
         if let Some(id) = picks.case {
+            self.selected_hop = self
+                .current_run()
+                .and_then(|run| run.report.as_ref().ok())
+                .and_then(|report| report.cases.iter().find(|case| case.id == id))
+                .and_then(first_failing_hop);
             self.promote_name = id.clone();
             self.selected_case = Some(id);
-            self.selected_hop = None;
+            self.scroll_to_detail = true;
+        }
+        if let Some(key) = picks.open_cause {
+            self.open_causes.insert(key);
         }
         if let Some(index) = picks.hop {
             self.selected_hop = Some(index);
@@ -272,6 +342,13 @@ impl State {
         }
         if let Some(source) = picks.promote {
             self.promote(root, &source);
+        }
+    }
+
+    /// Selects the newest readable run, as opening Runs does.
+    fn select_newest(&mut self) {
+        if let Some(dir) = self.runs.first().map(|run| run.dir.clone()) {
+            self.select_run(dir);
         }
     }
 
@@ -698,41 +775,6 @@ fn case_controls(ui: &mut egui::Ui, state: &mut State) {
     });
 }
 
-fn run_list(ui: &mut egui::Ui, state: &State, picks: &mut Picks) {
-    if state.runs.is_empty() {
-        ui.label(format!("No runs under {}/ yet. Start a run under New run.", v2_report::RUNS_DIR));
-        return;
-    }
-    for run in &state.runs {
-        match &run.report {
-            Ok(report) => {
-                let selected = state.selected_run.as_deref() == Some(run.dir.as_path());
-                if ui.selectable_label(selected, run_title(run, report)).clicked() {
-                    picks.run = Some(run.dir.clone());
-                }
-            }
-            Err(error) => {
-                let color = ui.visuals().error_fg_color;
-                ui.colored_label(color, format!("{}: {error}", run.name()));
-            }
-        }
-    }
-}
-
-fn run_title(run: &Run, report: &Report) -> String {
-    let name = if report.run_id.is_empty() { run.name() } else { report.run_id.clone() };
-    let findings: usize = report.cases.iter().map(|case| case.findings.len()).sum();
-    format!("{name}   {}   {}   {} cases, {findings} findings", report.started, mode_text(report), report.cases.len())
-}
-
-/// The run's mode, with the seed for a fuzz run.
-fn mode_text(report: &Report) -> String {
-    match &report.fuzz {
-        Some(fuzz) if report.mode == "fuzz" => format!("fuzz seed {}", value_text(&fuzz.seed)),
-        _ => report.mode.clone(),
-    }
-}
-
 /// The vectors-mode summary: outcomes per provider and workflow role, then judge agreement.
 fn vectors_summary(ui: &mut egui::Ui, vectors: &v2_report::Vectors) {
     ui.strong("Vectors: outcomes per provider and role");
@@ -822,60 +864,6 @@ fn case_list(ui: &mut egui::Ui, report: &Report, selected: Option<&str>, picks: 
     }
 }
 
-fn findings_screen(ui: &mut egui::Ui, state: &State, picks: &mut Picks) {
-    let Some(run) = state.current_run() else {
-        ui.label("Choose a run under Runs to list its findings.");
-        return;
-    };
-    let report = match &run.report {
-        Ok(report) => report,
-        Err(error) => {
-            let color = ui.visuals().error_fg_color;
-            ui.colored_label(color, format!("{}: {error}", run.name()));
-            return;
-        }
-    };
-    ui.strong(run_title(run, report));
-    let (unmatched, matched) = v2_report::split_findings(report);
-    ui.strong(format!("Unmatched findings ({})", unmatched.len()));
-    if unmatched.is_empty() {
-        ui.label("No unmatched findings.");
-    }
-    for (case, finding) in &unmatched {
-        let text = finding_text(case, finding);
-        let color = tone(ui.visuals(), "finding");
-        if ui.selectable_label(false, colored(text, color)).clicked() {
-            picks.case = Some(case.id.clone());
-            picks.tab = Some(Tab::Runs);
-        }
-        ui.small(finding.reason.as_str());
-    }
-    ui.strong(format!("Matched findings ({})", matched.len()));
-    if matched.is_empty() {
-        ui.label("No findings match a rule.");
-    }
-    for (case, finding) in &matched {
-        let rule = finding.rule.as_deref().unwrap_or_default();
-        if ui.selectable_label(false, format!("rule {rule}   {}", finding_text(case, finding))).clicked() {
-            picks.case = Some(case.id.clone());
-            picks.tab = Some(Tab::Runs);
-        }
-    }
-    ui.strong(format!("Coverage gaps ({})", report.coverage.gaps.len()));
-    if report.coverage.gaps.is_empty() {
-        ui.label("No coverage gaps.");
-    }
-    for gap in &report.coverage.gaps {
-        let reason = gap.reason.as_deref().unwrap_or("not installed");
-        ui.label(format!("{}: {reason}. Would add {}.", gap.provider, gap.what_it_adds()));
-    }
-}
-
-fn finding_text(case: &Case, finding: &v2_report::Finding) -> String {
-    let hop = finding.hop.map_or_else(|| "-".to_owned(), |hop| hop.to_string());
-    format!("{}   {}   hop {hop}   {}", case.id, finding.class, finding.provider)
-}
-
 /// The case on screen and what its buttons may act on.
 struct CaseDetail<'a> {
     run: &'a Run,
@@ -884,17 +872,17 @@ struct CaseDetail<'a> {
     selected_hop: Option<usize>,
     /// False while a job runs, so Replay and Promote stay disabled.
     idle: bool,
+    /// Scroll the header into view this frame.
+    scroll: bool,
 }
 
 fn case_detail(ui: &mut egui::Ui, detail: CaseDetail, promote_name: &mut String, picks: &mut Picks) {
-    let CaseDetail { run, report, case, selected_hop, idle } = detail;
-    let hop_index = selected_hop
-        .filter(|index| *index < case.hops.len())
-        .or_else(|| case.hops.iter().position(needs_attention));
+    let CaseDetail { run, report, case, selected_hop, idle, scroll } = detail;
+    let hop_index = selected_hop.filter(|index| *index < case.hops.len()).or_else(|| first_failing_hop(case));
     let judges = judge_names(case);
     let source = CaseRef { report: run.dir.join(v2_report::REPORT_JSON), case: case.id.clone() };
     ui.separator();
-    ui.horizontal(|ui| {
+    let header = ui.horizontal(|ui| {
         ui.heading(case.id.as_str());
         let color = tone(ui.visuals(), &case.status);
         ui.label(colored(format!("[{}]", case.status), color).strong());
@@ -902,6 +890,9 @@ fn case_detail(ui: &mut egui::Ui, detail: CaseDetail, promote_name: &mut String,
             picks.open_html = Some(run.dir.clone());
         }
     });
+    if scroll {
+        header.response.scroll_to_me(Some(Align::TOP));
+    }
     ui.label(describe_case(case));
     ui.small(format!(
         "Seed {}   Backend {}   Run {}   Checkouts {}",
@@ -1051,7 +1042,7 @@ fn hop_row(ui: &mut egui::Ui, hop: &Hop, index: usize, judges: &[String], select
 }
 
 /// One clickable cell per column. Clicking any cell selects the hop.
-fn select_row(ui: &mut egui::Ui, selected: bool, cells: &[(String, Option<Color32>)]) -> bool {
+pub fn select_row(ui: &mut egui::Ui, selected: bool, cells: &[(String, Option<Color32>)]) -> bool {
     let mut clicked = false;
     for (text, color) in cells {
         clicked |= ui.selectable_label(selected, colored(text.as_str(), *color)).clicked();
@@ -1181,6 +1172,27 @@ fn colored(text: impl Into<String>, color: Option<Color32>) -> RichText {
 
 /// A hop that a reader should look at first: failed invariants, a provider error,
 /// or a judge that rejected it.
+/// The hop a case opens on: the first that needs attention, else the first hop.
+fn first_failing_hop(case: &Case) -> Option<usize> {
+    case.hops.iter().position(needs_attention).or((!case.hops.is_empty()).then_some(0))
+}
+
+/// Coverage gaps the run recorded, collapsed. A gap names what a provider would add.
+fn coverage_gaps(ui: &mut egui::Ui, report: &Report) {
+    egui::CollapsingHeader::new(format!("Coverage gaps ({})", report.coverage.gaps.len()))
+        .id_salt("v2-gaps")
+        .default_open(false)
+        .show(ui, |ui| {
+            if report.coverage.gaps.is_empty() {
+                ui.label("No coverage gaps.");
+            }
+            for gap in &report.coverage.gaps {
+                let reason = gap.reason.as_deref().unwrap_or("not installed");
+                ui.label(format!("{}: {reason}. Would add {}.", gap.provider, gap.what_it_adds()));
+            }
+        });
+}
+
 fn needs_attention(hop: &Hop) -> bool {
     !hop.invariants.ok
         || hop.status == "error"
@@ -1227,7 +1239,7 @@ fn with_reason(reason: &str) -> String {
     }
 }
 
-fn value_text(value: &Value) -> String {
+pub fn value_text(value: &Value) -> String {
     match value {
         Value::Null => "-".into(),
         Value::String(text) => text.clone(),
@@ -1707,7 +1719,7 @@ mod tests {
                 "3 / 1 / 0 / 0",
                 "Judge agreement",
                 "caravan",
-                "Cases",
+                "All 4 cases",
             ] {
                 assert!(texts.iter().any(|text| text == expected), "missing {expected:?} at {width}");
             }
@@ -1715,19 +1727,144 @@ mod tests {
         }
     }
 
-    #[test]
-    fn findings_screen_groups_unmatched_and_matched_and_lists_the_gap() {
-        let mut state = vectors_state(Tab::Findings);
-        let (texts, right_edge) = render(&mut state, 640.0);
-        for expected in [
-            "Unmatched findings (1)",
-            "Matched findings (1)",
-            "rule caravan-sighash-known   invalid-01   judge-split   hop 1   caravan",
-            "spdk: checkout spdk is not present. Would add 2 pairwise cases.",
-        ] {
-            assert!(texts.iter().any(|text| text == expected), "missing {expected:?}");
+    const RULES: &str = "rules:\n  - id: caravan-rejects-finalized-psbt\n    class: judge-split\n    provider: \"*\"\n    role: finalize\n    reason: \"x\"\n    status: known\n    title: Caravan misreads a pubkey\n    detail: Signature bytes trip the point check.\n    reference: packages/caravan-psbt\n  - id: never-hit\n    class: judge-split\n    reason: \"y\"\n    status: known\n    title: A rule nothing matches\n    detail: Never seen.\n    reference: none\n";
+
+    /// Two readable runs, newest first, and one unreadable report.
+    fn history_state(tab: Tab) -> State {
+        let newer = PathBuf::from("/nonexistent/artifacts/v2/newer");
+        let older = PathBuf::from("/nonexistent/artifacts/v2/older");
+        let broken = PathBuf::from("/nonexistent/artifacts/v2/broken");
+        State {
+            loaded: true,
+            tab,
+            runs: vec![
+                Run { dir: newer, report: Ok(v2_report::parse(OVERVIEW).unwrap()) },
+                Run { dir: older, report: Ok(v2_report::parse(VECTORS).unwrap()) },
+                Run { dir: broken, report: Err("expected value at line 1".into()) },
+            ],
+            rules: Some(v2_rules::parse(RULES)),
+            providers: Some(v2_providers::parse(PROVIDERS)),
+            ..Default::default()
         }
-        assert!(right_edge <= 640.0, "Findings overflows: {right_edge}");
+    }
+
+    #[test]
+    fn opening_runs_selects_the_newest_run() {
+        let mut state = history_state(Tab::Runs);
+        state.selected_run = Some(PathBuf::from("/nonexistent/artifacts/v2/older"));
+        state.select_newest();
+        assert_eq!(state.selected_run, Some(PathBuf::from("/nonexistent/artifacts/v2/newer")));
+        let (texts, right_edge) = render(&mut state, 900.0);
+        assert!(texts.iter().any(|text| text == "20261021T090000Z-0v3rv1"));
+        assert!(!texts.iter().any(|text| text.starts_with("vectors-")));
+        assert!(right_edge <= 900.0, "Runs overflows: {right_edge}");
+    }
+
+    #[test]
+    fn run_picker_shows_the_run_summary_and_lists_the_ten_newest() {
+        let mut state = history_state(Tab::Runs);
+        let (texts, right_edge) = render(&mut state, 1280.0);
+        assert!(texts.iter().any(|text| text == "Random fuzz · 3 cases · 2026-10-21 09:00"), "{texts:#?}");
+        assert!(right_edge <= 1280.0, "Runs overflows: {right_edge}");
+        let many: Vec<Run> = (0..12)
+            .map(|index| Run {
+                dir: PathBuf::from(format!("/nonexistent/artifacts/v2/run-{index:02}")),
+                report: Ok(v2_report::parse(OVERVIEW).unwrap()),
+            })
+            .collect();
+        let listed = v2_overview::picker_runs(&many);
+        assert_eq!(listed.len(), 10);
+        assert_eq!(listed[0].dir, many[0].dir);
+        assert_eq!(listed[9].dir, many[9].dir);
+    }
+
+    #[test]
+    fn history_lists_every_run_with_filters_and_collapses_unreadable_reports() {
+        let mut state = history_state(Tab::History);
+        for width in [900.0, 1280.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in ["2 of 3 runs", "20261021T090000Z-0v3rv1", "vectors-20261020T210000Z", "Unreadable reports (1)"] {
+                assert!(texts.iter().any(|text| text == expected), "missing {expected:?} at {width}");
+            }
+            assert!(right_edge <= width, "History overflows at {width}: {right_edge}");
+        }
+    }
+
+    #[test]
+    fn history_row_opens_the_run_in_runs() {
+        let mut state = history_state(Tab::History);
+        let target = PathBuf::from("/nonexistent/artifacts/v2/older");
+        state.apply(Picks { run: Some(target.clone()), tab: Some(Tab::Runs), ..Picks::default() }, Path::new("/nonexistent"));
+        assert_eq!(state.tab, Tab::Runs);
+        assert_eq!(state.selected_run, Some(target));
+    }
+
+    #[test]
+    fn rules_show_hits_over_recent_runs_and_mark_rules_that_were_not_hit() {
+        let mut state = history_state(Tab::Rules);
+        for width in [900.0, 1280.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in [
+                "Caravan misreads a pubkey",
+                "Matches provider any, role finalize, class judge-split",
+                "Not hit in last 2 runs",
+                "A rule nothing matches",
+            ] {
+                assert!(texts.iter().any(|text| text == expected), "missing {expected:?} at {width}");
+            }
+            assert!(right_edge <= width, "Rules overflows at {width}: {right_edge}");
+        }
+    }
+
+    #[test]
+    fn rule_hit_opens_the_run_with_its_cause_expanded() {
+        let mut state = history_state(Tab::Rules);
+        let target = PathBuf::from("/nonexistent/artifacts/v2/newer");
+        state.apply(
+            Picks {
+                run: Some(target.clone()),
+                open_cause: Some("caravan-rejects-finalized-psbt".into()),
+                tab: Some(Tab::Runs),
+                ..Picks::default()
+            },
+            Path::new("/nonexistent"),
+        );
+        assert_eq!(state.tab, Tab::Runs);
+        assert_eq!(state.selected_run, Some(target));
+        assert!(state.open_causes.contains("caravan-rejects-finalized-psbt"));
+    }
+
+    #[test]
+    fn clicking_a_case_selects_its_first_failing_hop_and_asks_for_a_scroll() {
+        let mut state = history_state(Tab::Runs);
+        state.selected_run = Some(PathBuf::from("/nonexistent/artifacts/v2/newer"));
+        let report = state.runs[0].report.as_ref().unwrap();
+        let case = report.cases.iter().find(|case| case.hops.iter().any(needs_attention)).unwrap().id.clone();
+        let expected = report.cases.iter().find(|item| item.id == case).and_then(first_failing_hop);
+        state.apply(Picks { case: Some(case.clone()), ..Picks::default() }, Path::new("/nonexistent"));
+        assert_eq!(state.selected_case.as_deref(), Some(case.as_str()));
+        assert_eq!(state.selected_hop, expected);
+        assert!(state.scroll_to_detail);
+        render(&mut state, 900.0);
+        assert!(!state.scroll_to_detail, "the scroll request is consumed by the next frame");
+    }
+
+    fn hop(n: u64, verdict: &str) -> Hop {
+        Hop { n, votes: vec![v2_report::Vote { judge: "j".into(), verdict: verdict.into(), reason: String::new() }], ..Hop::default() }
+    }
+
+    #[test]
+    fn first_failing_hop_prefers_a_reject_an_invariant_or_an_error_then_the_first_hop() {
+        let case = |hops: Vec<Hop>| Case { hops, ..Case::default() };
+        assert_eq!(first_failing_hop(&case(vec![hop(1, "accept"), hop(2, "reject"), hop(3, "accept")])), Some(1));
+        let mut broken = hop(2, "accept");
+        broken.invariants = v2_report::Invariants { ok: false, failures: vec!["bad".into()] };
+        assert_eq!(first_failing_hop(&case(vec![hop(1, "accept"), broken])), Some(1));
+        let mut errored = hop(3, "accept");
+        errored.status = "error".into();
+        assert_eq!(first_failing_hop(&case(vec![hop(1, "accept"), hop(2, "accept"), errored])), Some(2));
+        assert_eq!(first_failing_hop(&case(vec![hop(1, "accept"), hop(2, "accept")])), Some(0));
+        assert_eq!(first_failing_hop(&case(Vec::new())), None);
     }
 
     #[test]
@@ -1909,7 +2046,7 @@ mod tests {
             let mut state = fuzz_state(Tab::Runs, case);
             for width in [640.0, 900.0] {
                 let (texts, right_edge) = render(&mut state, width);
-                assert!(texts.iter().any(|text| text.contains("fuzz seed 1234")), "run list lacks the seed at {width}");
+                assert!(texts.iter().any(|text| text.starts_with("Random fuzz · seed 1234")), "picker lacks the seed at {width}");
                 for text in ["Replay", "Replay on regtest", "Promote", "Pinned name", "Hops"] {
                     assert!(texts.iter().any(|shown| shown == text), "missing {text:?} at {width}");
                 }
@@ -1947,7 +2084,7 @@ mod tests {
             let (texts, right_edge) = render(&mut state, width);
             for expected in [
                 "20261021T090000Z-0v3rv1",
-                "Random fuzz",
+                "Random fuzz · 3 cases · 2026-10-21 09:00",
                 "All 3 cases",
                 "Open HTML report",
                 "All findings explained",
@@ -1962,7 +2099,7 @@ mod tests {
                 "btclib refuses cosigning with sighash default",
                 "stops cases",
                 "Where findings land",
-                "Cases",
+                "All 3 cases",
             ] {
                 assert!(texts.iter().any(|text| text == expected), "missing {expected:?} at {width}");
             }
