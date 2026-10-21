@@ -1,0 +1,9 @@
+# Known findings. A finding that matches a rule keeps the exit code at 0.
+rules:
+  - id: caravan-rejects-finalized-psbt
+    class: judge-split
+    provider: "*"
+    role: finalize
+    reason: "caravan rejects: caravan: Point is not on curve"
+    status: known
+    reference: src/bip375_interop/adapters/caravan.py notes Caravan's finalization is unimplemented; its parser rejects the pruned finalized PSBT
