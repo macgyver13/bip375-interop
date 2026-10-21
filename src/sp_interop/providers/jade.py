@@ -48,7 +48,7 @@ class JadeProvider:
         seed_id = next((key for key, value in TEST_MNEMONICS.items() if value == mnemonic), None)
         if seed_id is None:
             raise ProviderRejected("unknown-seed", "the QEMU image loads published test mnemonics only")
-        if seed_id == self.seed_id and self.client is not None:
+        if seed_id == self.seed_id and self.client is not None and self.client.running:
             return {}
         # The worker cannot change the device's seed, so a new seed is a new QEMU instance.
         self.close()
@@ -70,6 +70,8 @@ class JadeProvider:
         try:
             result = self.client.process_psbt(raw, phase)
         except WorkerProtocolError as exc:
+            # TODO: WorkerClient drops the worker's error code, so a dead QEMU instance
+            # and a device refusal both arrive here and both report as rejected.
             raise ProviderRejected("device-rejected", str(exc)) from None
         return {"psbt": encode_psbt(result.psbt)}
 

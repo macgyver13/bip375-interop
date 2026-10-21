@@ -17,15 +17,16 @@ def _created(start_provider):
 
 def test_unbuilt_qemu_image_keeps_jade_uninstalled(registry):
     entry = registry.get("jade")
-    image = registry.config.checkouts["jade"].path / "build" / "flash_image.bin"
-    if image.exists():
-        pytest.skip("the Jade QEMU image is built in this checkout")
+    assert "build/qemu_efuse.bin" in entry.manifest.requires
+    build = registry.config.checkouts["jade"].path
+    missing = [name for name in entry.manifest.requires if not (build / name).exists()]
+    if not missing:
+        pytest.skip("the Jade QEMU images are built in this checkout")
     assert not entry.installed
-    assert entry.reason == f"not built: {image} is missing"
+    assert entry.reason == f"not built: {build / missing[0]} is missing"
 
 
-@pytest.mark.device
-def test_hello_does_not_start_the_device(start_provider):
+def test_hello_reports_the_jade_capabilities(start_provider):
     client = start_provider("jade")
     assert set(client.capabilities["roles"]) == {"contribute", "resolve", "sign", "spend"}
     assert client.implementation["name"] == "jade"
