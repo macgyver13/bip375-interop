@@ -272,3 +272,9 @@ def coverage_gaps(registry: Registry, focus: str, seed: int = 0) -> list[dict[st
         grown = len(covering_rows(replace(registry, providers=providers), focus, seed))
         gaps.append({"provider": provider_id, "reason": entry.reason, "would_add": grown - base})
     return gaps
+
+
+def row_spec(case_id: str, row: Row, registry: Registry, seed: int = 0) -> CaseSpec:
+    """The case spec a valid row describes, the same conversion ``pairwise`` applies."""
+
+    return _spec(case_id, row, Catalog.of(registry), seed)

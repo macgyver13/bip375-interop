@@ -23,6 +23,7 @@ from .case import CaseSpec
 from .compare import compare as compare_reports, render_text
 from .contract import ProviderClient
 from .findings import Finding, exit_code, load_rules, match
+from .fuzz import OFFLINE, REGTEST, Backends, shrink, signatures, stream, write_pinned
 from .generate import coverage_gaps, pairwise
 from .hops import TX_VERIFY, judge_ids, run_case
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
@@ -79,12 +80,23 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("--published", type=Path, required=True)
     compare.add_argument("--json", action="store_true")
     fuzz = commands.add_parser("fuzz", help="seeded random cases")
-    fuzz.add_argument("--seed", required=True)
-    fuzz.add_argument("--budget", required=True)
-    for name in ("replay", "promote"):
-        sub = commands.add_parser(name)
-        sub.add_argument("report", type=Path)
-        sub.add_argument("case")
+    fuzz.add_argument("--seed", type=int, required=True)
+    fuzz.add_argument("--budget", required=True,
+                      help="stop starting cases after this, e.g. 90s, 10m")
+    fuzz.add_argument("--chain", choices=("regtest",), help="run every case on regtest")
+    fuzz.add_argument("--regtest-sample", type=float, default=0.0, metavar="F",
+                      help="fraction of offline cases run on regtest instead (0 to 1)")
+    fuzz.add_argument("--max-cases", type=int, help="stop after this many cases")
+    fuzz.add_argument("--progress-json", action="store_true")
+    replay = commands.add_parser("replay", help="re-run one case from a report, alone")
+    replay.add_argument("report", type=Path)
+    replay.add_argument("case")
+    replay.add_argument("--chain", choices=("regtest",),
+                        help="backend (default: the one the case ran on)")
+    promote = commands.add_parser("promote", help="write a report's case to cases/pinned/")
+    promote.add_argument("report", type=Path)
+    promote.add_argument("case")
+    promote.add_argument("--name", help="pinned case name (default: the case id)")
     return parser
 
 
@@ -225,7 +237,7 @@ def _gate(args) -> int:
     config = load_config(args.config)
     if args.allow_dirty:
         config = replace(config, allow_dirty=True)
-    registry = Registry.load(REPO_ROOT, config)
+    registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
     entry = registry.get(args.project)
     if not entry.installed:
         raise ConfigurationError(f"project {args.project} is not installed: {entry.reason}")
@@ -295,6 +307,187 @@ def _gate(args) -> int:
     print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
                       "summary": report["summary"], "exit_code": code}, indent=2))
     return code
+
+
+def _progress(event: dict) -> None:
+    print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
+
+
+def _checkout_states(config, names) -> dict:
+    """The revision and dirty state of each named checkout; None entries are skipped."""
+
+    states = {}
+    for name in names:
+        if name is not None and name not in states:
+            state = inspect_checkout(config.checkouts[name], config.allow_dirty)
+            states[name] = {"revision": state.revision, "dirty": state.dirty}
+    return states
+
+
+def _providers_section(registry: Registry, pool: Pool, used) -> dict:
+    return {
+        provider_id: {"installed": registry.providers[provider_id].installed,
+                      "implementation": pool.implementations.get(provider_id),
+                      "capabilities": pool.capabilities.get(provider_id),
+                      "kit": registry.providers[provider_id].manifest.kit,
+                      "missing_roles": list(pool.missing_roles.get(provider_id, ()))}
+        for provider_id in used if provider_id in registry.providers
+    }
+
+
+def _match_case(case: dict, rules) -> list:
+    """Pair each finding of ``case`` with its rule and record the rule id on the finding."""
+
+    matches = match([Finding(f["class"], f["provider"], f["role"], f["hop"], f["reason"],
+                             case["id"]) for f in case["findings"]], rules)
+    for item, matched in zip(case["findings"], matches):
+        item["rule"] = matched.rule.id if matched.rule is not None else None
+    return matches
+
+
+def _shrink_case(spec, case: dict, registry: Registry, backend, run_dir, pool: Pool, emit):
+    """Shrink ``spec`` against the case's first unmatched finding; returns the spec and the
+    number of runs the shrink spent."""
+
+    item = next(f for f in case["findings"] if f["rule"] is None)
+    runs = []
+
+    def runner(trial):
+        runs.append(trial)
+        return run_case(trial, registry, backend, run_dir, pool, emit)
+
+    shrunk = shrink(spec, (item["class"], item["provider"], item["role"]), runner)
+    return shrunk, len(runs)
+
+
+def _backend_label(cases: list) -> str:
+    names = sorted({case["backend"] for case in cases})
+    return names[0] if len(names) == 1 else "mixed" if names else OFFLINE
+
+
+def _fuzz(args) -> int:
+    config = load_config(args.config)
+    if args.allow_dirty:
+        config = replace(config, allow_dirty=True)
+    if args.seed < 0:
+        raise ConfigurationError("seed must be a non-negative integer")
+    budget = _budget_seconds(args.budget)
+    sample = args.regtest_sample
+    if not 0.0 <= sample <= 1.0:
+        raise ConfigurationError("--regtest-sample must be between 0 and 1")
+    if args.chain is not None:
+        if sample:
+            raise ConfigurationError("--chain regtest already runs every case on regtest")
+        sample = 1.0
+    registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
+    rules = _rules()
+    checkouts = _checkout_states(config,
+                                 [entry.manifest.checkout for entry in registry.installed()])
+    started = _now()
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    run_dir = config.artifact_root / "v2" / run_id
+    emit = _progress if args.progress_json else None
+    backends = Backends(args.config)
+    pool = Pool(registry, log_dir=run_dir / "logs")
+    began = time.monotonic()
+    done, matches_all, used = [], [], []
+    stopped = "budget"
+    try:
+        for n, drawn in enumerate(stream(registry, args.seed, sample), 1):
+            if args.max_cases is not None and n > args.max_cases:
+                stopped = "max-cases"
+                break
+            if time.monotonic() - began >= budget:
+                break
+            backend = backends.get(REGTEST if drawn.regtest else OFFLINE)
+            case = run_case(drawn.spec, registry, backend, run_dir, pool, emit)
+            case["backend"] = backend.name
+            matches_all += _match_case(case, rules)
+            if any(item["rule"] is None for item in case["findings"]):
+                shrunk, attempts = _shrink_case(drawn.spec, case, registry, backend, run_dir,
+                                                pool, emit)
+                case["shrunk"] = {"spec": shrunk.to_dict(), "attempts": attempts}
+            used += _case_providers(drawn.spec, registry, judge_ids(drawn.spec, registry))
+            done.append(case)
+    finally:
+        pool.close_all()
+        backends.close()
+    code = exit_code(matches_all, rules, full_run=False)
+    report = build_report(run_id=run_id, mode="fuzz", started=started, finished=_now(),
+                          backend=_backend_label(done), profile=None, checkouts=checkouts,
+                          providers=_providers_section(registry, pool, dict.fromkeys(used)),
+                          cases=done, exit_code=code)
+    report["fuzz"] = {"seed": args.seed, "budget": args.budget, "max_cases": args.max_cases,
+                      "regtest_sample": sample, "stopped": stopped}
+    json_path, html_path = write_report(run_dir, report)
+    if emit is not None:
+        emit({"event": "run", "cases": len(done), "stopped": stopped})
+    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
+                      "summary": report["summary"], "exit_code": code}, indent=2))
+    return code
+
+
+def _report_case(report: dict, case_id: str) -> dict:
+    for case in report["cases"]:
+        if case["id"] == case_id:
+            return case
+    raise ConfigurationError(f"case {case_id} is not in report {report['run_id']}")
+
+
+def _replay(args) -> int:
+    config = load_config(args.config)
+    if args.allow_dirty:
+        config = replace(config, allow_dirty=True)
+    registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
+    source = _load_report(args.report)
+    original = _report_case(source, args.case)
+    spec = CaseSpec.from_dict(original["spec"])
+    chain = args.chain or original.get("backend", source["backend"])
+    rules = _rules()
+    used = _case_providers(spec, registry, judge_ids(spec, registry))
+    checkouts = _checkout_states(config, [registry.providers[provider_id].manifest.checkout
+                                          for provider_id in used
+                                          if provider_id in registry.providers
+                                          and registry.providers[provider_id].installed])
+    started = _now()
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    run_dir = config.artifact_root / "v2" / run_id
+    backends = Backends(args.config)
+    pool = Pool(registry, log_dir=run_dir / "logs")
+    try:
+        case = run_case(spec, registry, backends.get(chain), run_dir, pool)
+    finally:
+        pool.close_all()
+        backends.close()
+    case["backend"] = chain
+    code = exit_code(_match_case(case, rules), rules, full_run=False)
+    report = build_report(run_id=run_id, mode="replay", started=started, finished=_now(),
+                          backend=chain, profile=None, checkouts=checkouts,
+                          providers=_providers_section(registry, pool, used), cases=[case],
+                          exit_code=code)
+    report["replay_of"] = {"run_id": source["run_id"], "case": args.case}
+    json_path, html_path = write_report(run_dir, report)
+    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
+                      "case": case["id"], "status": case["status"],
+                      "original_status": original["status"],
+                      "reproduced": (case["status"], signatures(case))
+                      == (original["status"], signatures(original)),
+                      "summary": report["summary"], "exit_code": code}, indent=2))
+    return code
+
+
+def _promote(args) -> int:
+    source = _load_report(args.report)
+    case = _report_case(source, args.case)
+    shrunk = case.get("shrunk")
+    name = args.name or case["id"]
+    spec = CaseSpec.from_dict({**(shrunk["spec"] if shrunk else case["spec"]), "id": name})
+    source_text = f"fuzz run {source['run_id']}, case {case['id']}"
+    path = write_pinned(REPO_ROOT / "cases" / "pinned" / f"{name}.yaml", spec, source_text)
+    print(json.dumps({"case": name, "path": str(path),
+                      "spec": "shrunk" if shrunk else "original"}, indent=2))
+    return 0
+
 
 def _vectors_summary(report: dict, paths: tuple[Path, Path]) -> dict:
     return {"report": str(paths[0]), "html": str(paths[1]), "summary": report["summary"],
@@ -408,7 +601,8 @@ def main(argv: list[str] | None = None) -> int:
         except InteropError as exc:
             print(f"sp-interop: {exc}", file=sys.stderr)
             return 2
-    if args.command not in ("providers", "case", "gate", "init", "compare"):
+    if args.command not in ("providers", "case", "gate", "init", "compare", "fuzz", "replay",
+                            "promote"):
         # Filled in by later milestones (see docs/interop-v2-design.md).
         print(f"sp-interop: {args.command}: not implemented in this milestone", file=sys.stderr)
         return 2
@@ -421,6 +615,12 @@ def main(argv: list[str] | None = None) -> int:
             return _init(args)
         if args.command == "compare":
             return _compare(args)
+        if args.command == "fuzz":
+            return _fuzz(args)
+        if args.command == "replay":
+            return _replay(args)
+        if args.command == "promote":
+            return _promote(args)
         registry = Registry.load(REPO_ROOT, load_config(args.config),
                                          include_psbtlab=args.psbtlab)
         return _providers(registry, args.json, args.hello)
