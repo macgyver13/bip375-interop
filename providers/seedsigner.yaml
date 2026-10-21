@@ -1,0 +1,11 @@
+# Sole owner only: SeedSigner cannot co-own a plain BIP-375 send.
+id: seedsigner
+name: SeedSigner
+kind: device
+kit: false
+checkout: seedsigner
+launch:
+  python: harness
+  module: sp_interop.providers.seedsigner
+roles: [contribute, resolve, sign, spend]
+features: [per-input-share, sighash-default, bip376]

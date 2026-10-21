@@ -1,0 +1,10 @@
+id: sparrow
+name: Sparrow / Drongo
+kind: app
+kit: false
+checkout: sparrow
+launch:
+  python: harness
+  module: sp_interop.providers.sparrow
+roles: [create, resolve]
+features: [per-input-share, co-owner, multi-recipient]

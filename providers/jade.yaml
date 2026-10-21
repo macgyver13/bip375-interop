@@ -1,0 +1,10 @@
+id: jade
+name: Jade QEMU
+kind: device
+kit: false
+checkout: jade
+launch:
+  python: harness
+  module: sp_interop.providers.jade
+roles: [contribute, resolve, sign, spend]
+features: [per-input-share, co-owner, sighash-default, bip376]

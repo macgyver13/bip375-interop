@@ -1,0 +1,10 @@
+id: btclib
+name: btclib-wallet
+kind: library
+kit: true
+checkout: btclib
+launch:
+  python: btclib
+  module: sp_interop.providers.btclib
+roles: [create, contribute, resolve, sign, finalize, extract, judge, receive]
+features: [global-share, per-input-share, co-owner, sighash-default, label-recipient, multi-recipient]

@@ -1,0 +1,10 @@
+id: coldcard
+name: Coldcard simulator
+kind: device
+kit: false
+checkout: coldcard
+launch:
+  python: harness
+  module: sp_interop.providers.coldcard
+roles: [contribute, resolve, sign, spend]
+features: [per-input-share, co-owner, sighash-default, bip376]

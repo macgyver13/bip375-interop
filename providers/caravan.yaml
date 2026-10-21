@@ -1,0 +1,10 @@
+id: caravan
+name: Caravan
+kind: app
+kit: false
+checkout: caravan
+launch:
+  python: harness
+  module: sp_interop.providers.caravan
+roles: [create, resolve, judge]
+features: [per-input-share, co-owner, multi-recipient]

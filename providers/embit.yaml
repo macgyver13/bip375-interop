@@ -1,0 +1,11 @@
+# Judge only: embit has no receiver scanner.
+id: embit
+name: embit
+kind: library
+kit: false
+checkout: embit
+launch:
+  python: harness
+  module: sp_interop.providers.embit
+roles: [judge]
+features: []
