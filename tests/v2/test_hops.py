@@ -6,7 +6,7 @@ import pytest
 
 from bip375_interop.models import HarnessConfig
 from sp_interop.case import CaseSpec
-from sp_interop.hops import run_case
+from sp_interop.hops import _CaseRun, plan, run_case
 from sp_interop.manifest import Launch, ProviderEntry, ProviderManifest, Registry
 from sp_interop.pool import Pool
 from sp_interop.prevouts import OfflineBackend
@@ -231,3 +231,17 @@ def test_failing_judge_votes_error_and_does_not_stop_the_case(run):
     vote = case["hops"][0]["votes"][1]
     assert vote["judge"] == "judge-b" and vote["verdict"] == "error"
     assert "crashed" in vote["reason"]
+
+
+def test_coordinator_hops_ask_for_keyless_resolution(tmp_path):
+    def payload(text, kind, confirms):
+        spec = CaseSpec.from_yaml(text)
+        case_run = _CaseRun(spec, None, None, tmp_path, None, None, ())
+        case_run.current, case_run.commitment = b"psbt", "00" * 32
+        hop = next(h for h in plan(spec, confirms) if h.kind == kind)
+        return case_run._payload(hop)
+
+    coordinator = TWO.replace("resolver: bob", "resolver: coordinator")
+    assert payload(coordinator, "coordinator-resolve", False)["as"] == "coordinator"
+    assert payload(TWO, "confirm", True)["as"] == "coordinator"
+    assert "as" not in payload(TWO, "signer", True)

@@ -62,6 +62,8 @@ class ColdcardProvider:
         return {}
 
     def process(self, payload: dict, phase: str) -> dict:
+        if payload.get("as") == "coordinator":
+            raise ProviderRejected("unsupported-coordinator", "a device is never a coordinator")
         raw = checked_psbt(payload)
         if self.client is None:
             raise ProviderRejected("no-seed", "reset with a mnemonic before signing")

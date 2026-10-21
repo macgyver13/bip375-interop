@@ -246,6 +246,8 @@ class _CaseRun:
         psbt = base64.b64encode(self.current).decode()
         if hop.kind in ("finalize", "extract"):
             return {"psbt": psbt}
+        if hop.kind in ("coordinator-resolve", "confirm"):
+            return {"psbt": psbt, "commitment": self.commitment, "as": "coordinator"}
         return {"psbt": psbt, "commitment": self.commitment}
 
     def _check(self, n: int, hop: Hop, produced: bytes) -> None:

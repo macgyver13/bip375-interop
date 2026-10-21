@@ -71,3 +71,17 @@ def test_scan_finds_plain_and_labeled_outputs(start_provider):
     found = sorted(result.output["found"], key=lambda item: item["vout"])
     assert found == [{"recipient": "rcpt-1", "vout": 0, "amount_sat": 60_000},
                      {"recipient": "rcpt-1", "vout": 1, "amount_sat": 39_000, "label": 3}]
+
+
+def test_coordinator_resolve_needs_no_seed(start_provider):
+    signer = start_provider("btclib")
+    steps = btclib_send(signer, [sp_output("recipient-a", 99_000)])
+    shared = base64.b64decode(steps["sp-contribute"])
+    assert parse_psbt(shared).outputs[0].get(b"\x04") is None
+    # A fresh process that was never reset has no seed, yet resolves from the shares.
+    coordinator = start_provider("btclib")
+    result = coordinator.call("sp-resolve", {
+        "psbt": steps["sp-contribute"], "commitment": commitment(shared), "as": "coordinator"})
+    assert result.ok, result.error
+    resolved = parse_psbt(base64.b64decode(result.output["psbt"]))
+    assert resolved.outputs[0].get(b"\x04").startswith(b"\x51\x20")

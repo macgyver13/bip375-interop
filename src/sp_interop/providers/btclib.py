@@ -20,7 +20,7 @@ from btclib_wallet.psbt import psbt as psbt_module
 from btclib_wallet.psbt import silent_payments as bip375
 from btclib_wallet.psbt.psbt import Psbt, extract_tx, finalize
 
-from bip375_interop.btclib_coordinator import create_psbt
+from bip375_interop.btclib_coordinator import create_psbt, resolve_psbt
 from bip375_interop.signer_worker import BtclibWorker, WorkerRequestError
 
 from ..contract import ProviderRejected, serve
@@ -46,7 +46,7 @@ class BtclibProvider:
             "reset": self.reset,
             "sp-create": self.create,
             "sp-contribute": lambda payload: self.process(payload, "contribute"),
-            "sp-resolve": lambda payload: self.process(payload, "resolve-sign"),
+            "sp-resolve": self.resolve,
             "sp-sign": lambda payload: self.process(payload, "sign"),
             "finalize": self.finalize,
             "extract": self.extract,
@@ -69,6 +69,16 @@ class BtclibProvider:
             psbt = create_psbt(manifest)
         except _REFUSALS as exc:
             raise ProviderRejected("create-refused", str(exc)) from None
+        return {"psbt": encode_psbt(psbt.serialize())}
+
+    def resolve(self, payload: dict) -> dict:
+        if payload.get("as") != "coordinator":
+            return self.process(payload, "resolve-sign")
+        raw = checked_psbt(payload)
+        try:
+            psbt = resolve_psbt(_parse(raw))
+        except (ValueError, *_REFUSALS) as exc:
+            raise ProviderRejected("resolve-refused", str(exc)) from None
         return {"psbt": encode_psbt(psbt.serialize())}
 
     def process(self, payload: dict, phase: str) -> dict:

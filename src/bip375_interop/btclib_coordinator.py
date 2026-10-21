@@ -107,7 +107,10 @@ def create_psbt(manifest: dict) -> Psbt:
 def resolve(config_path: str, in_path: str, out_path: str) -> None:
     psbt_bytes = Path(in_path).read_bytes()
     psbt = Psbt.parse(psbt_bytes)
+    Path(out_path).write_bytes(resolve_psbt(psbt).serialize())
 
+
+def resolve_psbt(psbt: Psbt) -> Psbt:
     # Precondition: verify that external hardware shares are present
     has_sp_outputs = any(o.sp_v0_info for o in psbt.outputs)
     if has_sp_outputs:
@@ -119,8 +122,7 @@ def resolve(config_path: str, in_path: str, out_path: str) -> None:
     # Derives silent payment output scripts and clears modifiable flags
     set_output_scripts(psbt)
     psbt.assert_valid()
-
-    Path(out_path).write_bytes(psbt.serialize())
+    return psbt
 
 
 def finalize_tx(config_path: str, in_path: str, out_path: str) -> None:
