@@ -2,9 +2,11 @@
 //! (vectors, gate or case runs), Runs (the report list, vectors summary and Case detail),
 //! and Findings (the selected run's findings and coverage gaps).
 
+use crate::v2_overview;
 use crate::v2_providers::{self, Provider};
 use crate::v2_report::{self, Case, Hop, Outcomes, Report, Run};
 use eframe::egui::{self, Color32, RichText, Visuals};
+use eframe::egui::collapsing_header::CollapsingState;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read};
@@ -50,6 +52,8 @@ pub struct State {
     selected_run: Option<PathBuf>,
     selected_case: Option<String>,
     selected_hop: Option<usize>,
+    /// Root causes the run overview has expanded, by cause key.
+    open_causes: BTreeSet<String>,
     providers: Option<Result<Vec<Provider>, String>>,
     published: String,
     mode: Mode,
@@ -118,6 +122,7 @@ struct Picks {
     /// The case to replay, and whether to replay it on regtest.
     replay: Option<(CaseRef, bool)>,
     promote: Option<CaseRef>,
+    toggle_cause: Option<String>,
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
@@ -159,12 +164,29 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
             let idle = state.job.is_none();
             let mut promote_name = std::mem::take(&mut state.promote_name);
             egui::ScrollArea::vertical().show(ui, |ui| {
+                let mut show_cases = false;
+                if let Some(run) = state.current_run() {
+                    if let Ok(report) = &run.report {
+                        let actions = v2_overview::show(ui, run, report, &state.open_causes);
+                        show_cases = actions.show_cases;
+                        if actions.open_html {
+                            picks.open_html = Some(run.dir.clone());
+                        }
+                        picks.case = actions.case;
+                        picks.toggle_cause = actions.toggle_cause;
+                    }
+                }
                 run_list(ui, state, &mut picks);
                 if let Some(Ok(report)) = state.current_run().map(|run| &run.report) {
                     if let Some(vectors) = report.vectors.as_ref().filter(|_| report.mode == "vectors") {
                         vectors_summary(ui, vectors);
                     }
-                    case_list(ui, report, state.selected_case.as_deref(), &mut picks);
+                    if show_cases {
+                        open_cases_section(ui.ctx(), ui.make_persistent_id(CASES_SECTION));
+                    }
+                    egui::CollapsingHeader::new("Cases").id_salt(CASES_SECTION).default_open(false).show(ui, |ui| {
+                        case_list(ui, report, state.selected_case.as_deref(), &mut picks);
+                    });
                 }
                 if let Some((run, report, case)) = state.current() {
                     let detail = CaseDetail { run, report, case, selected_hop: state.selected_hop, idle };
@@ -234,6 +256,11 @@ impl State {
         }
         if let Some(index) = picks.hop {
             self.selected_hop = Some(index);
+        }
+        if let Some(key) = picks.toggle_cause {
+            if !self.open_causes.remove(&key) {
+                self.open_causes.insert(key);
+            }
         }
         if let Some(dir) = picks.open_html {
             if let Err(error) = open_html(&dir) {
@@ -768,8 +795,17 @@ fn outcome_tone(visuals: &Visuals, outcomes: &Outcomes) -> Option<Color32> {
     }
 }
 
+/// The id of the collapsing "Cases" section under the run overview.
+const CASES_SECTION: &str = "v2-cases";
+
+/// Opens the Cases section, which the overview's "All N cases" button asks for.
+fn open_cases_section(ctx: &egui::Context, id: egui::Id) {
+    let mut section = CollapsingState::load_with_default_open(ctx, id, false);
+    section.set_open(true);
+    section.store(ctx);
+}
+
 fn case_list(ui: &mut egui::Ui, report: &Report, selected: Option<&str>, picks: &mut Picks) {
-    ui.strong("Cases");
     if report.cases.is_empty() {
         ui.label("This run has no cases.");
         return;
@@ -779,6 +815,9 @@ fn case_list(ui: &mut egui::Ui, report: &Report, selected: Option<&str>, picks: 
         let color = tone(ui.visuals(), &case.status);
         if ui.selectable_label(selected == Some(case.id.as_str()), colored(text, color)).clicked() {
             picks.case = Some(case.id.clone());
+        }
+        if !case.label.is_empty() {
+            ui.label(RichText::new(case.label.as_str()).weak());
         }
     }
 }
@@ -1885,5 +1924,89 @@ mod tests {
         for expected in ["Shrunk case", "Promote shrunk", "  - amount: 1000"] {
             assert!(texts.iter().any(|text| text.contains(expected)), "missing {expected:?}");
         }
+    }
+
+    const OVERVIEW: &str = include_str!("../tests/fixtures/report-overview.json");
+
+    /// A state on the Runs tab with one report selected.
+    fn overview_state(report: Report) -> State {
+        let dir = PathBuf::from("/nonexistent/artifacts/v2/overview");
+        State {
+            loaded: true,
+            tab: Tab::Runs,
+            runs: vec![Run { dir: dir.clone(), report: Ok(report) }],
+            selected_run: Some(dir),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn run_overview_shows_verdict_case_bar_causes_and_grid_at_both_widths() {
+        let mut state = overview_state(v2_report::parse(OVERVIEW).unwrap());
+        for width in [900.0, 1280.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in [
+                "20261021T090000Z-0v3rv1",
+                "Random fuzz",
+                "All 3 cases",
+                "Open HTML report",
+                "All findings explained",
+                "Exit 0. 2 findings come from 2 known root causes.",
+                "1 clean",
+                "1 known",
+                "1 stopped",
+                "0 new",
+                "2/3 script valid · 2/2 found by receivers · 1 stopped before a transaction · spend, mempool: not in this run",
+                "Root causes",
+                "caravan rejects finalized psbt",
+                "btclib refuses cosigning with sighash default",
+                "stops cases",
+                "Where findings land",
+                "Cases",
+            ] {
+                assert!(texts.iter().any(|text| text == expected), "missing {expected:?} at {width}");
+            }
+            assert!(right_edge <= width, "Run overview overflows at {width}: {right_edge}");
+        }
+    }
+
+    #[test]
+    fn expanded_cause_says_where_its_findings_land_and_lists_its_cases_with_labels() {
+        let mut state = overview_state(v2_report::parse(OVERVIEW).unwrap());
+        state.open_causes.insert("caravan-rejects-finalized-psbt".into());
+        for width in [900.0, 1280.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in [
+                "At finalize, on btclib (1)",
+                "Rule caravan-rejects-finalized-psbt",
+                "ov-caravan",
+                "Caravan rejects the finalized PSBT that btclib produced",
+            ] {
+                assert!(texts.iter().any(|text| text == expected), "missing {expected:?} at {width}");
+            }
+            assert!(right_edge <= width, "Expanded cause overflows at {width}: {right_edge}");
+        }
+    }
+
+    #[test]
+    fn a_new_verdict_warns_and_a_report_without_an_overview_is_computed() {
+        let mut report = v2_report::parse(OVERVIEW).unwrap();
+        let overview = report.overview.as_mut().unwrap();
+        overview.verdict = "new".into();
+        overview.causes[0].status = "new".into();
+        let mut state = overview_state(report);
+        let (texts, _) = render(&mut state, 900.0);
+        for expected in ["1 new root causes need a look", "Exit 1. 2 findings come from 2 root causes."] {
+            assert!(texts.iter().any(|text| text == expected), "missing {expected:?}");
+        }
+        assert!(!texts.iter().any(|text| text == "All findings explained"));
+
+        let mut report = v2_report::parse(OVERVIEW).unwrap();
+        report.overview = None;
+        let mut state = overview_state(report);
+        let (texts, right_edge) = render(&mut state, 900.0);
+        assert!(texts.iter().any(|text| text == "All findings explained"));
+        assert!(texts.iter().any(|text| text == "caravan rejects finalized psbt"));
+        assert!(right_edge <= 900.0, "Computed overview overflows: {right_edge}");
     }
 }

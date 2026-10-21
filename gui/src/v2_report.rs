@@ -3,6 +3,7 @@
 //! Every struct defaults its missing fields and ignores keys it does not know,
 //! so later milestones can add keys without breaking this view.
 
+use crate::v2_overview::Overview;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -19,6 +20,8 @@ pub struct Report {
     pub schema: String,
     pub run_id: String,
     pub mode: String,
+    /// The mode in words, when the report gives one. Empty otherwise.
+    pub mode_label: String,
     pub started: String,
     pub backend: String,
     pub checkouts: BTreeMap<String, Checkout>,
@@ -28,6 +31,8 @@ pub struct Report {
     pub vectors: Option<Vectors>,
     /// Present on `fuzz` reports only.
     pub fuzz: Option<Fuzz>,
+    /// Written by reports that summarize their findings. Without it the view computes one.
+    pub overview: Option<Overview>,
 }
 
 /// The `fuzz` block of a fuzz-mode report: the seed and budget the run used and why it stopped.
@@ -110,6 +115,8 @@ pub struct Checkout {
 #[serde(default)]
 pub struct Case {
     pub id: String,
+    /// A one-line human description of the case.
+    pub label: String,
     pub seed: Value,
     pub status: String,
     pub backend: String,
@@ -198,6 +205,7 @@ pub struct Receiver {
 pub struct Finding {
     pub class: String,
     pub provider: String,
+    pub role: Option<String>,
     pub hop: Option<u64>,
     pub reason: String,
     pub rule: Option<String>,
