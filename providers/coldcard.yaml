@@ -6,5 +6,6 @@ checkout: coldcard
 launch:
   python: harness
   module: sp_interop.providers.coldcard
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
 roles: [contribute, resolve, sign, spend]
 features: [per-input-share, co-owner, sighash-default, bip376]
