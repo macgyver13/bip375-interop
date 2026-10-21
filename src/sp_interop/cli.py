@@ -155,7 +155,8 @@ def _case_providers(spec: CaseSpec, registry: Registry, judges: tuple[str, ...])
     """Every provider the case calls, in first-use order."""
 
     named = [spec.coordinator, *(p.provider for p in spec.participants), *judges,
-             spec.finalizer, spec.extractor, *spec.receivers]
+             spec.finalizer, spec.extractor, *spec.receivers,
+             *([spec.spend.provider] if spec.spend is not None else [])]
     if TX_VERIFY in registry.providers:
         named.append(TX_VERIFY)
     return list(dict.fromkeys(named))

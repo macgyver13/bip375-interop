@@ -19,7 +19,7 @@ from embit.base import EmbitError
 
 from bip375_interop.coordinator import assert_created_inputs, assert_resolution_preserves_signatures
 from bip375_interop.engine import _assert_phase_contract
-from bip375_interop.errors import InteropError
+from bip375_interop.errors import ConfigurationError, InteropError
 from bip375_interop.psbt_maps import DiffSummary, PsbtMap, PsbtV2, merge_psbts, parse_psbt, semantic_diff
 from bip375_interop.suites import scenario_rounds
 from bip375_interop.test_seeds import mnemonic_for
@@ -34,9 +34,10 @@ from .intent import check_created
 from .judges import collect, outcome, prevouts_payload, summary
 from .manifest import Registry
 from .pool import Pool
-from .prevouts import PrevoutBackend
-from .recipients import recipient
+from .prevouts import Prevout, PrevoutBackend, output_prevout
+from .recipients import recipient, recipient_seed_id
 from .roles import Role
+from .spend import build_spend_psbt, scan_tweak
 
 TX_VERIFY = "tx-verify"
 _OPERATIONS = {"contribute": "sp-contribute", "resolve-sign": "sp-resolve", "sign": "sp-sign"}
@@ -47,11 +48,14 @@ _INVARIANT_ERRORS = (InteropError, EmbitError, ValueError, KeyError, IndexError)
 RESOLVED_EARLY = "resolved-early"
 _SP_INFO_KEY = b"\x09"                  # PSBT_OUT_SP_V0_INFO
 _SIGNATURE_KEY_TYPES = (0x02, 0x13)     # PSBT_IN_PARTIAL_SIG, PSBT_IN_TAP_KEY_SIG
+SPEND_PHASE = "spend"                   # hop phase of a BIP-376 spend (after the send)
+HARNESS = "harness"                     # provider of hops the harness itself performs
 
 
 @dataclass(frozen=True)
 class Hop:
     kind: str                  # create | signer | coordinator-resolve | confirm | finalize | extract
+                               # | spend-build | spend (BIP-376, then finalize and extract)
     role: str
     operation: str
     provider: str
@@ -136,6 +140,29 @@ def plan(spec: CaseSpec, coordinator_confirms: bool) -> tuple[Hop, ...]:
     return tuple(hops)
 
 
+def spend_plan(spec: CaseSpec, provider: str, participant: str) -> tuple[Hop, ...]:
+    """The spend's hops after the send: the harness builds the PSBT, the spender signs it
+    with sp-spend, then the case's finalizer and extractor run as they do for the send."""
+
+    return (
+        Hop("spend-build", Role.CREATE.value, "build-spend", HARNESS, "create", phase=SPEND_PHASE),
+        Hop("spend", Role.SPEND.value, "sp-spend", provider, "sign", participant, SPEND_PHASE),
+        Hop("finalize", Role.FINALIZE.value, "finalize", spec.finalizer, "finalize", phase=SPEND_PHASE),
+        Hop("extract", Role.EXTRACT.value, "extract", spec.extractor, None, phase=SPEND_PHASE),
+    )
+
+
+def check_spend_provider(spec: CaseSpec, registry: Registry) -> None:
+    """Refuse a spend whose provider does not claim the spend role and the bip376 feature."""
+
+    if spec.spend is None:
+        return
+    entry = registry.providers.get(spec.spend.provider)
+    if entry is None or Role.SPEND not in entry.manifest.roles or "bip376" not in entry.manifest.features:
+        raise ConfigurationError(f"case {spec.case_id}: spend provider {spec.spend.provider} must claim "
+                                 "the spend role and the bip376 feature")
+
+
 def judge_ids(spec: CaseSpec, registry: Registry, override: Sequence[str] | None = None) -> tuple[str, ...]:
     """The case's hop judges: an explicit list, else every installed provider that
     claims ``judge`` except tx-verify, which only judges the final transaction."""
@@ -160,8 +187,24 @@ def run_case(
 ) -> dict[str, Any]:
     """Run one case and return its entry in the report's ``cases`` list."""
 
+    check_spend_provider(spec, registry)
     return _CaseRun(spec, registry, backend, artifacts_dir / spec.case_id, pool,
                     progress, judge_ids(spec, registry, judges)).run()
+
+
+def _failure_class(hop: Hop) -> str:
+    """A spender's failure is a spend-fail; any other provider's is a provider-error."""
+
+    return "spend-fail" if hop.kind == "spend" else "provider-error"
+
+
+def _spend_result(verdict: str, reason: str | None, tx: bytes | None = None,
+                  chain=None) -> dict[str, Any]:
+    """final.spend: the verdict, its reason, and the spend transaction when one was extracted."""
+
+    return {"verdict": verdict, "reason": reason or "", "tx": None if tx is None else tx.hex(),
+            "mempool": None if chain is None else chain.mempool,
+            "mined": None if chain is None else chain.mined}
 
 
 class _CaseRun:
@@ -182,6 +225,11 @@ class _CaseRun:
         self.current: bytes | None = None
         self.commitment: str | None = None
         self.tx: bytes | None = None
+        self.received: set[tuple[str, int, int]] = set()    # (recipient, vout, amount) receivers found
+        self.stop_reason: str | None = None
+        self.spend_psbt: bytes | None = None
+        self.spend_prevouts: tuple[Prevout, ...] = ()
+        self.spend_tx: bytes | None = None
 
     def run(self) -> dict[str, Any]:
         spec = self.spec
@@ -193,25 +241,10 @@ class _CaseRun:
              for item, p in zip(prevouts_payload(self.prevouts), self.prevouts)], indent=2) + "\n")
         self.manifest = build_manifest(spec, self.prevouts)
         confirms = spec.resolver != COORDINATOR and self.pool.claims(spec.coordinator, "sp-resolve")
-        hops = []
-        for n, hop in enumerate(plan(spec, confirms), 1):
-            if hop.kind == "coordinator-resolve" and self.resolved_early:
-                # A participant already resolved the outputs, so this resolve only confirms.
-                hop = replace(hop, kind="confirm")
-            record = {"n": n, "role": hop.role, "operation": hop.operation, "provider": hop.provider,
-                      "status": "skipped", "artifact": None,
-                      "invariants": {"ok": True, "failures": []}, "votes": []}
-            if hop.participant is not None:
-                record["participant"] = hop.participant
-            hops.append(record)
-            if self._signed_while_resolving(hop):
-                record["reason"] = "signed while resolving early"
-            elif not self.stopped:
-                self._hop(n, hop, record)
-            self._emit({"event": "hop", "case": spec.case_id, "n": n, "role": hop.role,
-                        "operation": hop.operation, "provider": hop.provider,
-                        "status": record["status"], "invariants_ok": record["invariants"]["ok"]})
+        hops = self._walk(plan(spec, confirms), 1)
         final = self._final(len(hops))
+        spend_hops, final["spend"] = self._spend(len(hops) + 1, final["mempool"])
+        hops += spend_hops
         errored = any(f.cls == "provider-error" for f in self.findings)
         status = "error" if errored else "finding" if self.findings else "clean"
         case = {
@@ -225,28 +258,45 @@ class _CaseRun:
                     "findings": len(self.findings)})
         return case
 
+    def _walk(self, plan_hops: Sequence[Hop], first: int) -> list[dict[str, Any]]:
+        """Run ``plan_hops`` in order, numbering from ``first``; returns their records."""
+
+        records = []
+        for n, hop in enumerate(plan_hops, first):
+            if hop.kind == "coordinator-resolve" and self.resolved_early:
+                # A participant already resolved the outputs, so this resolve only confirms.
+                hop = replace(hop, kind="confirm")
+            record = {"n": n, "role": hop.role, "operation": hop.operation, "provider": hop.provider,
+                      "status": "skipped", "artifact": None,
+                      "invariants": {"ok": True, "failures": []}, "votes": []}
+            if hop.participant is not None:
+                record["participant"] = hop.participant
+            if hop.phase == SPEND_PHASE:
+                record["phase"] = SPEND_PHASE
+            records.append(record)
+            if self._signed_while_resolving(hop):
+                record["reason"] = "signed while resolving early"
+            elif not self.stopped:
+                self._hop(n, hop, record)
+            self._emit({"event": "hop", "case": self.spec.case_id, "n": n, "role": hop.role,
+                        "operation": hop.operation, "provider": hop.provider,
+                        "status": record["status"], "invariants_ok": record["invariants"]["ok"]})
+        return records
+
     def _hop(self, n: int, hop: Hop, record: dict[str, Any]) -> None:
-        if hop.kind == "signer" and not self._load_seed(n, hop, record):
+        if hop.kind in ("signer", "spend") and not self._load_seed(n, hop, record):
             return
-        result = self.pool.call(hop.provider, hop.operation, self._payload(hop))
-        record["status"] = result.status
-        if not result.ok:
-            error = result.error or {}
-            self._stop("provider-error", hop.provider, hop.role, n,
-                       f"{result.status}: {error.get('class')}: {error.get('message')}")
-            return
-        try:
-            if hop.kind == "extract":
-                produced = bytes.fromhex(result.output["tx"])
-            else:
-                produced = base64.b64decode(result.output["psbt"], validate=True)
-        except (KeyError, TypeError, ValueError, binascii.Error) as exc:
-            record["status"] = "malformed"
-            self._stop("provider-error", hop.provider, hop.role, n, f"malformed output: {exc!r}")
-            return
+        if hop.kind == "spend-build":
+            record["status"] = "ok"
+            produced = self.spend_psbt
+        else:
+            produced = self._call(n, hop, record)
+            if produced is None:
+                return
         if hop.kind == "extract":
-            record["artifact"] = "final.tx"
-            (self.dir / "final.tx").write_text(produced.hex() + "\n")
+            name = "spend.tx" if hop.phase == SPEND_PHASE else "final.tx"
+            record["artifact"] = name
+            (self.dir / name).write_text(produced.hex() + "\n")
         else:
             record["artifact"] = f"{n:02d}-{hop.role}-{hop.provider}.psbt"
             (self.dir / record["artifact"]).write_bytes(produced)
@@ -279,11 +329,31 @@ class _CaseRun:
         if not result.ok:
             record["status"] = result.status
             error = result.error or {}
-            self._stop("provider-error", hop.provider, hop.role, n,
+            self._stop(_failure_class(hop), hop.provider, hop.role, n,
                        f"reset {result.status}: {error.get('class')}: {error.get('message')}")
             return False
         self.loaded[hop.provider] = seed
         return True
+
+    def _call(self, n: int, hop: Hop, record: dict[str, Any]) -> bytes | None:
+        """The provider's answer for ``hop`` (a transaction for extract), or None when the
+        answer is a failure, which has stopped the case."""
+
+        result = self.pool.call(hop.provider, hop.operation, self._payload(hop))
+        record["status"] = result.status
+        if not result.ok:
+            error = result.error or {}
+            self._stop(_failure_class(hop), hop.provider, hop.role, n,
+                       f"{result.status}: {error.get('class')}: {error.get('message')}")
+            return None
+        try:
+            if hop.kind == "extract":
+                return bytes.fromhex(result.output["tx"])
+            return base64.b64decode(result.output["psbt"], validate=True)
+        except (KeyError, TypeError, ValueError, binascii.Error) as exc:
+            record["status"] = "malformed"
+            self._stop(_failure_class(hop), hop.provider, hop.role, n, f"malformed output: {exc!r}")
+            return None
 
     def _payload(self, hop: Hop) -> dict[str, Any]:
         if hop.kind == "create":
@@ -315,8 +385,15 @@ class _CaseRun:
             self.current = produced
             self.commitment = commitment(produced)
             return
+        if hop.kind == "spend-build":
+            self.current = produced
+            self.commitment = commitment(produced)
+            return
         if hop.kind == "extract":
-            self.tx = produced
+            if hop.phase == SPEND_PHASE:
+                self.spend_tx = produced
+            else:
+                self.tx = produced
             return
         diff = semantic_diff(self.current, produced)
         (self.dir / f"{n:02d}-{hop.role}-{hop.provider}.diff.json").write_text(json.dumps(
@@ -334,6 +411,8 @@ class _CaseRun:
             if pruned:
                 record["note"] = "pruned finalized inputs " + ", ".join(map(str, pruned))
             assert_resolution_preserves_signatures(self.current, produced)
+        if hop.kind == "spend" and commitment(produced) != self.commitment:
+            raise VerificationError("spender changed the committed transaction")
         merged, _ = merge_psbts(self.current, produced, "strict")
         if hop.kind == "signer":
             phase = hop.phase
@@ -354,17 +433,7 @@ class _CaseRun:
         if self.stopped:
             return final
         extractor = self.spec.extractor
-        entry = self.registry.providers.get(TX_VERIFY)
-        if entry is None or not entry.installed:
-            final["script"] = {"verdict": "n/a", "reason": f"{TX_VERIFY} is not installed"}
-        else:
-            vote = collect(self.pool, [TX_VERIFY], "final-tx", tx=self.tx, prevouts=self.prevouts)[0]
-            verdict = {"accept": "valid", "reject": "invalid"}.get(vote.verdict, vote.verdict)
-            final["script"] = {"verdict": verdict, "reason": vote.reason}
-            if vote.verdict == "reject":
-                self._finding("consensus-reject", extractor, Role.EXTRACT.value, extract_n, vote.reason)
-            elif vote.verdict == "error":
-                self._finding("provider-error", TX_VERIFY, Role.JUDGE.value, None, vote.reason)
+        final["script"] = self._script_verdict(self.tx, self.prevouts, extract_n, "consensus-reject")
         final["receivers"] = [self._scan(provider) for provider in self.spec.receivers]
         chain = self.backend.settle(self.tx, self.prevouts)
         final["mempool"], final["mined"] = chain.mempool, chain.mined
@@ -372,6 +441,66 @@ class _CaseRun:
             self._finding("consensus-reject", extractor, Role.EXTRACT.value, extract_n,
                           f"mempool rejected: {chain.reason}")
         return final
+
+    def _script_verdict(self, tx: bytes | None, prevouts, extract_n: int, cls: str) -> dict[str, Any]:
+        """tx-verify's verdict on an extracted transaction; a reject is a finding of ``cls``."""
+
+        entry = self.registry.providers.get(TX_VERIFY)
+        if entry is None or not entry.installed:
+            return {"verdict": "n/a", "reason": f"{TX_VERIFY} is not installed"}
+        vote = collect(self.pool, [TX_VERIFY], "final-tx", tx=tx, prevouts=prevouts)[0]
+        if vote.verdict == "reject":
+            self._finding(cls, self.spec.extractor, Role.EXTRACT.value, extract_n, vote.reason)
+        elif vote.verdict == "error":
+            self._finding("provider-error", TX_VERIFY, Role.JUDGE.value, None, vote.reason)
+        return {"verdict": {"accept": "valid", "reject": "invalid"}.get(vote.verdict, vote.verdict),
+                "reason": vote.reason}
+
+    def _spend(self, first: int, send_mempool: bool | None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """The BIP-376 spend of the first silent payment output a receiver found.
+
+        Returns the spend's hop records and final.spend, or None when the case has no spend.
+        """
+
+        spend = self.spec.spend
+        if spend is None:
+            return [], None
+        if self.stopped:
+            return [], _spend_result("n/a", "the send case stopped")
+        if send_mempool is False:
+            return [], _spend_result("n/a", "the send transaction was not accepted")
+        if not self.received:
+            return [], _spend_result("n/a", "no receiver found a silent payment output")
+        rid, vout, _ = min(self.received, key=lambda item: item[1])
+        labels = {item.label for item in self.spec.outputs if item.type == "silent-payment"
+                  and item.recipient == rid and item.label is not None}
+        tweak = scan_tweak(self.tx, self.prevouts, rid, labels, vout)
+        if tweak is None:
+            return [], _spend_result("n/a", f"could not recompute the tweak of {rid} vout {vout} "
+                                            "from the send transaction")
+        participant = f"spender {rid}"
+        self.seeds[participant] = recipient_seed_id(rid)
+        prevout = output_prevout(self.tx, vout)
+        self.spend_prevouts = (prevout,)
+        self.spend_psbt = build_spend_psbt(self.seeds[participant], prevout, tweak, spend.outputs)
+        records = self._walk(spend_plan(self.spec, spend.provider, participant), first)
+        if self.stopped:
+            return records, _spend_result("spend-fail", self.stop_reason)
+        extract_n, tx = records[-1]["n"], self.spend_tx
+        script = self._script_verdict(tx, self.spend_prevouts, extract_n, "spend-fail")
+        if script["verdict"] == "invalid":
+            return records, _spend_result("spend-fail", script["reason"], tx)
+        chain = self.backend.settle(tx, self.spend_prevouts)
+        if chain.mempool is False:
+            reason = f"mempool rejected: {chain.reason}"
+            self._finding("spend-fail", self.spec.extractor, Role.EXTRACT.value, extract_n, reason)
+            return records, _spend_result("spend-fail", reason, tx, chain)
+        if script["verdict"] == "error":
+            return records, _spend_result("n/a", script["reason"], tx, chain)
+        checked = [f"tx-verify {script['verdict']}"]
+        if chain.mempool:
+            checked.append("mempool accepted")
+        return records, _spend_result("spent", "; ".join(checked), tx, chain)
 
     def _scan(self, provider: str) -> dict[str, Any]:
         expected = [(item.recipient, vout, item.amount_sat)
@@ -399,6 +528,7 @@ class _CaseRun:
         found = {(item.get("recipient"), item.get("vout"), item.get("amount_sat"))
                  for item in result.output.get("found", []) if isinstance(item, Mapping)}
         missed = [item for item in expected if item not in found]
+        self.received.update(item for item in expected if item in found)
         verdict["found"] = len(expected) - len(missed)
         if not missed:
             return {**verdict, "verdict": "found", "reason": ""}
@@ -412,6 +542,7 @@ class _CaseRun:
     def _stop(self, cls: str, provider: str, role: str, hop: int, reason: str) -> None:
         self._finding(cls, provider, role, hop, reason)
         self.stopped = True
+        self.stop_reason = reason
 
     def _emit(self, event: dict[str, Any]) -> None:
         if self.progress is not None:

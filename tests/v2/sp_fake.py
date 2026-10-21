@@ -29,7 +29,7 @@ from sp_interop.contract import serve
 from sp_interop.recipients import sp_info
 
 OPERATIONS = ("hello", "reset", "sp-create", "sp-contribute", "sp-resolve", "sp-sign",
-              "finalize", "extract", "judge", "scan")
+              "sp-spend", "finalize", "extract", "judge", "scan")
 FAULTS = dict(item.split(":", 1) for item in os.environ.get("FAKE_FAULTS", "").split(",") if item)
 STATE = {"fingerprint": None}
 
@@ -194,6 +194,16 @@ def witness(item):
     return _encode_compact_size(len(stack)) + b"".join(_encode_compact_size(len(x)) + x for x in stack)
 
 
+def spend(payload):
+    faulted("sp-spend")
+    psbt = decode(payload)
+    # A BIP-376 input carries its spend key's derivation (0x1f): signing it is all the spender does.
+    inputs = tuple(add(item, entry(b"\x13", b"\x40" * 64))
+                   if any(e.key_type == 0x1F for e in item.entries) else item
+                   for item in psbt.inputs)
+    return finish(PsbtV2(psbt.globals, inputs, psbt.outputs), "sp-spend")
+
+
 def finalize(payload):
     psbt = decode(payload)
     inputs = tuple(add(item, entry(b"\x08", witness(item))) for item in psbt.inputs)
@@ -213,7 +223,9 @@ def extract(payload):
         tx += item.get(b"\x03") + _encode_compact_size(len(script)) + script
     for item in psbt.inputs:
         tx += item.get(b"\x08")
-    tx += psbt.globals.get(b"\x03")
+    # PSBT_GLOBAL_FALLBACK_LOCKTIME is optional and omitted when zero, as embit's spend builder does.
+    locktime = psbt.globals.get(b"\x03")
+    tx += locktime if locktime is not None else b"\x00\x00\x00\x00"
     return {"tx": bytes(tx).hex()}
 
 
@@ -246,7 +258,8 @@ def reset(payload):
 
 
 HANDLERS = {"reset": reset, "sp-create": create, "sp-contribute": contribute, "sp-resolve": resolve,
-            "sp-sign": sign, "finalize": finalize, "extract": extract, "judge": judge, "scan": scan}
+            "sp-sign": sign, "sp-spend": spend, "finalize": finalize, "extract": extract,
+            "judge": judge, "scan": scan}
 ENABLED = os.environ.get("FAKE_OPS", ",".join(OPERATIONS)).split(",")
 
 

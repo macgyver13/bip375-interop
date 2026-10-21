@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from bip375_interop.models import HarnessConfig
+from bip375_interop.errors import ConfigurationError
+from sp_interop import hops
 from sp_interop.case import CaseSpec
 from sp_interop.hops import _CaseRun, plan, run_case
 from sp_interop.manifest import Launch, ProviderEntry, ProviderManifest, Registry
@@ -18,6 +20,7 @@ ROLES = {
     "coord": ["create", "resolve"], "signer-a": ["contribute", "resolve", "sign"],
     "signer-b": ["contribute", "resolve", "sign"], "fin": ["finalize", "extract"],
     "judge-a": ["judge"], "judge-b": ["judge"], "tx-verify": ["judge"], "rcv": ["receive"],
+    "spender": ["spend"],
 }
 
 ONE_GLOBAL = """
@@ -59,7 +62,8 @@ def manifest(provider_id, env):
         id=provider_id, name=provider_id, kind="library", kit=False, checkout=None,
         launch=Launch(argv=(sys.executable, str(FAKE)),
                       env={"PYTHONPATH": str(SRC), "FAKE_NAME": provider_id, **env}),
-        roles=tuple(Role(role) for role in ROLES[provider_id]), features=())
+        roles=tuple(Role(role) for role in ROLES[provider_id]),
+        features=("bip376",) if "spend" in ROLES[provider_id] else ())
 
 
 def fake_registry(tmp_path, faults=None, ops=None):
@@ -314,3 +318,78 @@ def test_pruned_fields_of_a_finalized_input_are_restored():
     # A changed final witness is not restored.
     other = PsbtV2(globals_, (PsbtMap(outpoint + (PsbtEntry(b"\x08", b"\x00"),)),), (output,)).serialize()
     assert restore_pruned_final_inputs(before, other)[1] == []
+
+
+SPEND = ONE_GLOBAL + """spend:
+  provider: spender
+  outputs:
+    - {type: p2wpkh, amount_sat: 98000}
+"""
+# Fake outputs carry placeholder scripts, so the tweak is supplied rather than recomputed.
+TWEAK = b"\x01" * 32
+
+
+def spend_hops(case):
+    return [hop for hop in case["hops"] if hop.get("phase") == "spend"]
+
+
+def test_spend_follows_a_found_output_and_ends_spent(run, tmp_path, monkeypatch):
+    monkeypatch.setattr(hops, "scan_tweak", lambda *args: TWEAK)
+    case = run(SPEND)
+    assert case["status"] == "clean", case["findings"]
+    assert [(hop["role"], hop["provider"], hop["operation"], hop["status"], hop.get("participant"))
+            for hop in spend_hops(case)] == [
+        ("create", "harness", "build-spend", "ok", None),
+        ("spend", "spender", "sp-spend", "ok", "spender rcpt-1"),
+        ("finalize", "fin", "finalize", "ok", None),
+        ("extract", "fin", "extract", "ok", None),
+    ]
+    assert [hop["n"] for hop in spend_hops(case)] == [6, 7, 8, 9]
+    assert "phase" not in case["hops"][0]
+    assert case["final"]["spend"]["verdict"] == "spent"
+    assert case["final"]["spend"]["tx"]
+    assert case["final"]["spend"]["mempool"] is None
+    assert (tmp_path / "art" / case["id"] / "spend.tx").exists()
+
+
+def test_no_found_output_is_a_spend_n_a(run):
+    case = run(SPEND, faults={"rcv": "scan:miss"})
+    assert spend_hops(case) == []
+    assert case["final"]["spend"]["verdict"] == "n/a"
+    assert case["final"]["spend"]["reason"] == "no receiver found a silent payment output"
+    assert [f["class"] for f in case["findings"]] == ["receiver-miss"]
+
+
+def test_tweak_that_does_not_reproduce_the_output_is_a_spend_n_a(run, monkeypatch):
+    monkeypatch.setattr(hops, "scan_tweak", lambda *args: None)
+    case = run(SPEND)
+    assert spend_hops(case) == []
+    assert case["final"]["spend"]["verdict"] == "n/a"
+    assert "could not recompute the tweak of rcpt-1 vout 0" in case["final"]["spend"]["reason"]
+
+
+def test_spender_failure_is_a_spend_fail_attributed_to_the_spender(run, monkeypatch):
+    monkeypatch.setattr(hops, "scan_tweak", lambda *args: TWEAK)
+    case = run(SPEND, faults={"spender": "sp-spend:crash"})
+    [finding] = [f for f in case["findings"] if f["class"] == "spend-fail"]
+    assert (finding["provider"], finding["role"], finding["hop"]) == ("spender", "spend", 7)
+    assert finding["reason"].startswith("crashed")
+    assert [hop["status"] for hop in spend_hops(case)] == ["ok", "crashed", "skipped", "skipped"]
+    assert case["final"]["spend"]["verdict"] == "spend-fail"
+    assert case["final"]["spend"]["reason"] == finding["reason"]
+    assert case["final"]["spend"]["tx"] is None
+    assert case["status"] == "finding"
+
+
+def test_tx_verify_rejecting_the_spend_is_a_spend_fail_attributed_to_the_extractor(run, monkeypatch):
+    monkeypatch.setattr(hops, "scan_tweak", lambda *args: TWEAK)
+    case = run(SPEND, faults={"tx-verify": "judge:reject"})
+    spend_fails = [f for f in case["findings"] if f["class"] == "spend-fail"]
+    assert [(f["provider"], f["role"], f["hop"]) for f in spend_fails] == [("fin", "extract", 9)]
+    assert case["final"]["spend"]["verdict"] == "spend-fail"
+    assert case["final"]["spend"]["tx"] is not None
+
+
+def test_spend_provider_must_claim_bip376(run):
+    with pytest.raises(ConfigurationError, match="must claim the spend role and the bip376 feature"):
+        run(ONE_GLOBAL + "spend:\n  provider: judge-a\n  outputs:\n    - {type: p2wpkh, amount_sat: 98000}\n")
