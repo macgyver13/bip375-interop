@@ -1057,6 +1057,35 @@ fn vote_cell(visuals: &Visuals, hop: &Hop, judge: &str) -> (String, Option<Color
     }
 }
 
+/// Right-click "Copy" on any widget, for text egui will not let you drag-select.
+pub(crate) fn copy_menu(response: &egui::Response, text: &str) {
+    response.context_menu(|ui| {
+        if ui.button("Copy").clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            ui.close();
+        }
+    });
+}
+
+/// A label whose text can also be copied from its right-click menu.
+pub(crate) fn copyable(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, plain: &str) -> egui::Response {
+    let response = ui.label(text);
+    copy_menu(&response, plain);
+    response
+}
+
+/// The judge panel's text as plain lines, for its Copy button.
+fn judge_panel_text(case: &Case, hop: &Hop) -> String {
+    let mut lines: Vec<String> = hop.votes.iter()
+        .map(|vote| format!("{} {}: {}", vote.verdict, vote.judge, vote.reason))
+        .collect();
+    lines.extend(hop.invariants.failures.iter().map(|failure| format!("invariant: {failure}")));
+    lines.extend(case.findings.iter().filter(|finding| finding.hop == Some(hop.n)).map(|finding| {
+        format!("{} at {} ({}): {}", finding.class, finding.provider, finding.rule.as_deref().unwrap_or("no rule"), finding.reason)
+    }));
+    lines.join("\n")
+}
+
 fn judge_panel(ui: &mut egui::Ui, case: &Case, hop: Option<&Hop>) {
     let Some(hop) = hop else {
         ui.strong("Judge votes");
@@ -1072,7 +1101,12 @@ fn judge_panel(ui: &mut egui::Ui, case: &Case, hop: Option<&Hop>) {
     } else {
         "Judge split"
     };
-    ui.strong(format!("{title}: hop {} {} on {}", hop.n, hop.role, provider_of(hop)));
+    ui.horizontal(|ui| {
+        ui.strong(format!("{title}: hop {} {} on {}", hop.n, hop.role, provider_of(hop)));
+        if ui.small_button("Copy").on_hover_text("Copy every judge's verdict and reason").clicked() {
+            ui.ctx().copy_text(judge_panel_text(case, hop));
+        }
+    });
     if hop.votes.is_empty() {
         ui.label("No judge votes were recorded for this hop.");
     }
@@ -1082,7 +1116,7 @@ fn judge_panel(ui: &mut egui::Ui, case: &Case, hop: Option<&Hop>) {
             ui.label(colored(vote.verdict.as_str(), color));
             ui.strong(vote.judge.as_str());
             if !vote.reason.is_empty() {
-                ui.label(vote.reason.as_str());
+                copyable(ui, vote.reason.as_str(), &vote.reason);
             }
         });
     }
@@ -1090,7 +1124,7 @@ fn judge_panel(ui: &mut egui::Ui, case: &Case, hop: Option<&Hop>) {
         let color = ui.visuals().error_fg_color;
         ui.colored_label(color, "Invariant failures:");
         for failure in &hop.invariants.failures {
-            ui.colored_label(color, failure.as_str());
+            copyable(ui, RichText::new(failure.as_str()).color(color), failure);
         }
     }
     for finding in case.findings.iter().filter(|finding| finding.hop == Some(hop.n)) {
@@ -1098,7 +1132,8 @@ fn judge_panel(ui: &mut egui::Ui, case: &Case, hop: Option<&Hop>) {
             Some(rule) if !rule.is_empty() => format!("rule {rule}"),
             _ => "no rule matches".to_owned(),
         };
-        ui.label(format!("Attributed to {}: {} ({rule}). {}", finding.provider, finding.class, finding.reason));
+        let text = format!("Attributed to {}: {} ({rule}). {}", finding.provider, finding.class, finding.reason);
+        copyable(ui, text.as_str(), &text);
     }
 }
 
@@ -1555,6 +1590,16 @@ mod tests {
             providers: Some(v2_providers::parse(PROVIDERS)),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn judge_panel_text_lists_votes_failures_and_findings() {
+        let report = v2_report::parse(include_str!("../tests/fixtures/report-sample.json")).unwrap();
+        let case = report.cases.iter().find(|case| !case.findings.is_empty()).unwrap();
+        let hop = case.hops.iter().find(|hop| case.findings.iter().any(|f| f.hop == Some(hop.n))).unwrap();
+        let text = judge_panel_text(case, hop);
+        assert!(hop.votes.iter().all(|vote| text.contains(&format!("{} {}", vote.verdict, vote.judge))));
+        assert!(text.contains("no rule") || text.contains("rule"));
     }
 
     #[test]

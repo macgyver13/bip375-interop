@@ -475,15 +475,21 @@ fn causes_column(ui: &mut egui::Ui, report: &Report, causes: &[Cause], open: &BT
             if cause.stops_cases {
                 badge(ui, "stops cases", STOPPED);
             }
-            if ui.selectable_label(expanded, RichText::new(&cause.title).strong()).clicked() {
+            let plain = format!("{}: {}", cause.title, cause.detail);
+            let title = ui.selectable_label(expanded, RichText::new(&cause.title).strong());
+            crate::v2::copy_menu(&title, &plain);
+            if title.clicked() {
                 actions.toggle_cause = Some(cause.key.clone());
+            }
+            if ui.small_button("Copy").on_hover_text("Copy the title and detail").clicked() {
+                ui.ctx().copy_text(plain);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(format!("{} findings", cause.findings)).weak());
                 ui.label(RichText::new(format!("{} cases", cause.cases.len())).weak());
             });
         });
-        ui.label(RichText::new(&cause.detail).weak());
+        crate::v2::copyable(ui, RichText::new(&cause.detail).weak(), &cause.detail);
         if !expanded {
             continue;
         }
