@@ -14,11 +14,12 @@ from bip375_interop.checkouts import inspect_checkout
 from bip375_interop.config import load_config
 from bip375_interop.errors import InteropError
 
+from . import vectors as vector_tier
 from .case import CaseSpec
 from .contract import ProviderClient
 from .findings import Finding, exit_code, load_rules, match
 from .hops import TX_VERIFY, judge_ids, run_case
-from .manifest import ProviderEntry, Registry, missing_roles
+from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
 from .pool import Pool
 from .prevouts import backend_for
 from .report import build_report, write_report
@@ -43,8 +44,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--progress-json", action="store_true")
     run.add_argument("--judges", help="comma list of judge provider ids (default: the case's)")
     vectors = commands.add_parser("vectors", help="BIP-375 vector tier")
-    vectors.add_argument("--provider")
+    vectors.add_argument("--provider", action="extend", nargs="+", metavar="ID",
+                         help="replay the workflow steps against these providers only")
     vectors.add_argument("--vectors", type=Path)
+    vectors.add_argument("--judges-only", action="store_true",
+                         help="judge the valid and invalid vectors; skip the workflow steps")
     check = commands.add_parser("provider-check", help="Level 0 for one provider")
     check.add_argument("manifest", type=Path)
     gate = commands.add_parser("gate", help="pairwise rows for one provider")
@@ -191,9 +195,69 @@ def _case_run(args) -> int:
                       "summary": report["summary"], "exit_code": code}, indent=2))
     return code
 
+def _vectors_summary(report: dict, paths: tuple[Path, Path]) -> dict:
+    return {"report": str(paths[0]), "html": str(paths[1]), "summary": report["summary"],
+            "vectors": report["vectors"], "exit_code": report["exit_code"]}
+
+
+def _rules() -> tuple:
+    path = REPO_ROOT / "findings.yaml"
+    return load_rules(path) if path.is_file() else ()
+
+
+def _vectors(registry: Registry, args: argparse.Namespace) -> int:
+    for provider_id in args.provider or ():
+        registry.get(provider_id)
+    path = args.vectors or vector_tier.default_path(registry)
+    report = vector_tier.run(registry, path, subjects=args.provider, judges_only=args.judges_only,
+                         rules=_rules(), artifacts_dir=registry.config.artifact_root / "v2")
+    paths = write_report(registry.config.artifact_root / "v2" / report["run_id"], report)
+    print(json.dumps(_vectors_summary(report, paths), indent=2))
+    return report["exit_code"]
+
+
+def _provider_check(registry: Registry, manifest_path: Path) -> int:
+    """Level 0 for one provider: hello, declared roles, then the vector tier with the kit's judges."""
+
+    manifest = ProviderManifest.load(manifest_path)
+    reason = registry._missing(manifest)
+    entry = ProviderEntry(manifest, reason is None, reason)
+    registry = Registry(registry.repo, registry.config, {**registry.providers, manifest.id: entry})
+    if not entry.installed:
+        print(json.dumps({"provider": manifest.id, "installed": False, "reason": reason}, indent=2))
+        return 2
+    hello = _hello(registry, entry)
+    if hello["status"] != "ok":
+        print(json.dumps({"provider": manifest.id, "hello": hello}, indent=2))
+        return 2
+    kit = [e.manifest.id for e in registry.installed() if e.manifest.kit]
+    judges = vector_tier.judges_of(registry, [*kit, manifest.id])
+    report = vector_tier.run(registry, vector_tier.default_path(registry), subjects=[manifest.id],
+                         judges=judges,
+                         judges_only=not set(manifest.roles) & set(vector_tier.WORKFLOW_ROLES),
+                         rules=_rules(), artifacts_dir=registry.config.artifact_root / "v2")
+    paths = write_report(registry.config.artifact_root / "v2" / report["run_id"], report)
+    roles = vector_tier.role_verdicts(report["vectors"], entry)
+    for role in hello["missing_roles"]:
+        roles[role] = "missing from hello"
+    summary = {"provider": manifest.id, "hello": "ok", "missing_roles": hello["missing_roles"],
+               "roles": roles, "judges": judges, **_vectors_summary(report, paths)}
+    print(json.dumps(summary, indent=2))
+    failed = hello["missing_roles"] or any(v == "fails" for v in roles.values())
+    return 1 if failed else 0
+
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command in ("vectors", "provider-check"):
+        try:
+            registry = Registry.load(REPO_ROOT, load_config(args.config))
+            if args.command == "vectors":
+                return _vectors(registry, args)
+            return _provider_check(registry, args.manifest)
+        except InteropError as exc:
+            print(f"sp-interop: {exc}", file=sys.stderr)
+            return 2
     if args.command not in ("providers", "case"):
         # Filled in by later milestones (see docs/interop-v2-design.md).
         print(f"sp-interop: {args.command}: not implemented in this milestone", file=sys.stderr)
