@@ -1,8 +1,6 @@
 import json
 from pathlib import Path
 
-import pytest
-
 from sp_interop import cli
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -54,11 +52,3 @@ def test_providers_text(tmp_path, monkeypatch, capsys):
 
 def test_bad_config_is_a_setup_failure(tmp_path, capsys):
     assert cli.main(["--config", str(tmp_path / "missing.yaml"), "providers"]) == 2
-
-
-@pytest.mark.parametrize("argv", [
-    ["fuzz", "--seed", "1", "--budget", "5m"], ["replay", "r.json", "c-1"],
-])
-def test_later_milestones_exit_2(argv, capsys):
-    assert cli.main(argv) == 2
-    assert "not implemented in this milestone" in capsys.readouterr().err
