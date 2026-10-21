@@ -235,25 +235,6 @@ pub fn parse(text: &str) -> Result<Report, String> {
     Ok(report)
 }
 
-/// A finding with the case it belongs to.
-pub type CaseFinding<'a> = (&'a Case, &'a Finding);
-
-/// Findings split into (unmatched, matched). A finding is matched when a rule id is set.
-pub fn split_findings(report: &Report) -> (Vec<CaseFinding<'_>>, Vec<CaseFinding<'_>>) {
-    let mut unmatched = Vec::new();
-    let mut matched = Vec::new();
-    for case in &report.cases {
-        for finding in &case.findings {
-            if finding.rule.as_deref().is_some_and(|rule| !rule.is_empty()) {
-                matched.push((case, finding));
-            } else {
-                unmatched.push((case, finding));
-            }
-        }
-    }
-    (unmatched, matched)
-}
-
 /// Every run under the runs directory, newest first. Unreadable reports sort last.
 pub fn load_runs(root: &Path) -> Vec<Run> {
     let Ok(entries) = std::fs::read_dir(root.join(RUNS_DIR)) else {
@@ -440,17 +421,6 @@ mod tests {
         assert_eq!(gap.reason.as_deref(), Some("checkout spdk is not present"));
         assert!(sample().coverage.gaps.is_empty());
         assert!(sample().vectors.is_none());
-    }
-
-    #[test]
-    fn findings_split_into_unmatched_and_rule_matched() {
-        let report = parse(VECTORS).unwrap();
-        let (unmatched, matched) = split_findings(&report);
-        assert_eq!(unmatched.len(), 1);
-        assert_eq!((unmatched[0].0.id.as_str(), unmatched[0].1.class.as_str()), ("wf1-s1", "provider-error"));
-        assert_eq!(matched.len(), 1);
-        assert_eq!(matched[0].0.id, "invalid-01");
-        assert_eq!(matched[0].1.rule.as_deref(), Some("caravan-sighash-known"));
     }
 
     const FUZZ: &str = include_str!("../tests/fixtures/report-fuzz.json");

@@ -36,19 +36,30 @@ The GUI uses `coordinator-list`, `coordinator-setup SCENARIO`, and `run-coordina
 
 ## v2 runs
 
-Select **v2 runs** for four screens: **Providers**, **New run**, **Runs** and **Findings**. Every command runs from the repo root with `PYTHONPATH=src`. Python is `.venv/bin/python` when present, otherwise `python3`. Progress events stream into the status line at the top of the view. Exit codes 0 and 1 open the new run's report in Runs (exit 1 means some finding matches no rule, which is an outcome, not a failure). Any other exit, such as 2 for a setup refusal, shows the command's stderr in the error color.
+Select **v2 runs** for five screens: **Providers**, **New run**, **Runs**, **History** and **Rules**. The usual path is one run at a time, with no tab changes:
 
-**Runs** lists the reports under `artifacts/v2/*/report.json`, newest first. Each row names the run's mode (case, gate, vectors, fuzz or replay), and a fuzz run also shows its seed. Selecting a run opens its **run overview** first, which fits one screen:
+| Step | Screen | Result |
+|---|---|---|
+| 1 | New run | Start a vectors, gate, fuzz or case run. Exit 0 or 1 opens its report in Runs. |
+| 2 | Runs overview | The newest run is selected. Its verdict, case bar and root causes are at the top. |
+| 3 | Root cause | Expand a cause and select one of its case ids. The case detail opens at its first failing hop. |
+| 4 | Case detail | The hop table, judge votes, final transaction and artifacts for that case. |
+| Any time | History | Every run, filtered by kind, verdict or run id. Selecting a row opens it in Runs. |
+| Any time | Rules | Each rule in `findings.yaml` with its hits over the newest runs. Selecting a hit opens that run in Runs with the rule's cause expanded. |
 
-- The header shows the run id, the mode (the report's `mode_label` when it has one), **All N cases** and **Open HTML report**. **All N cases** expands the **Cases** section, which sits below the run list and the vectors summary and lists each case with its status, finding count and label.
+Every command runs from the repo root with `PYTHONPATH=src`. Python is `.venv/bin/python` when present, otherwise `python3`. Progress events stream into the status line at the top of the view. Exit codes 0 and 1 open the new run's report in Runs (exit 1 means some finding matches no rule, which is an outcome, not a failure). Any other exit, such as 2 for a setup refusal, shows the command's stderr in the error color.
+
+**Runs** shows one run at a time. Opening Runs selects the newest report under `artifacts/v2/*/report.json`, and so does a run, replay or promote that finishes. The run selector in the overview header picks another run. It lists the ten newest runs by mode, fuzz seed, case count and start time, and **More in History…** opens History. The run's **run overview** comes first and fits one screen:
+
+- The header shows the run selector, the run id, **All N cases** and **Open HTML report**. The selector reads like "Random fuzz · seed 1 · 16 cases · 2026-10-21 17:06", with the mode from the report's `mode_label` when it has one.
 - The verdict is green **All findings explained** with "Exit 0" and the counts of findings and known root causes. When a finding matches no rule it reads "K new root causes need a look" in the warning color, with "Exit 1".
 - The case bar is one bar of clean (green), known (blue), stopped (orange) and new (warning color) cases, with the counts beside it. Under it is the ground truth: scripts valid, receivers that found their outputs, and cases stopped before a transaction. Spend, mempool and mined counts appear when a run has them, and otherwise the line says "spend, mempool: not in this run".
-- **Root causes** lists each cause with a status badge (new, known, upstream-reported or wontfix), a "stops cases" badge when it stops cases, its title, its detail, and its case and finding counts. Select a cause to see where its findings land (provider and role, with counts), its rule, and its case ids. Each case id is a button that selects the case, and the case's detail opens below.
+- **Root causes** lists each cause with a status badge (new, known, upstream-reported or wontfix), a "stops cases" badge when it stops cases, its title, its detail, and its case and finding counts. Select a cause to see where its findings land (provider and role, with counts), its rule, and its case ids. Each case id is a button. Clicking it selects the case, selects its first failing hop (one with an invariant failure, a provider error or a reject vote, else the first hop), and scrolls the case detail into view.
 - **Where findings land** is a grid of providers by roles. Each painted cell shows its finding count, and its hover text names the provider, role and count. A faint dot marks a role the provider did not run. The legend names the colors.
 
 A report without an `overview` block gets the same overview computed from its cases. A case with a finding that matches no rule is new. Otherwise a case that stopped before a transaction is stopped, a case with findings is known, and the rest are clean. Findings group by rule id. Rule-less findings group by class, dissenting judge and reason.
 
-For a vectors-mode report, a provider by role grid follows the run list, with pass / differs / fail / unsupported counts per workflow role (fail in the error color, differs in the warning color), then a judge agreement table. Selecting a case opens its detail:
+For a vectors-mode report, a provider by role grid follows the overview, with pass / differs / fail / unsupported counts per workflow role (fail in the error color, differs in the warning color), then a judge agreement table. Below the overview, the selected case opens its detail:
 
 - The header shows the case id, its status and **Open HTML report**, which opens the run's `report.html`. The meta line shows the seed, the case's backend (the run's backend for reports that do not record one), run id and checkout state.
 - **Replay** runs `replay REPORT CASE` on the backend the case recorded, and **Replay on regtest** adds `--chain regtest`. Both are disabled while another job runs. The replay command has no progress flag, so the status line shows a spinner. When it ends, its report opens in Runs, and the status line says whether the original outcome was reproduced.
@@ -69,4 +80,8 @@ For a vectors-mode report, a provider by role grid follows the run list, with pa
 
 Offline and Regtest pick the prevout backend for Gate, Fuzz and Case. Regtest adds `--chain regtest`.
 
-**Findings** lists the selected run's findings in two groups: unmatched findings, then findings that match a rule. Selecting a finding opens its case in Runs. Matched findings show the rule id. The report does not carry the rule's status, which is in `findings.yaml`. Coverage gaps from the report follow: each uninstalled provider, why, and what installing it would add (a pairwise case count for gate and fuzz runs, the roles it would test for vector runs).
+Below the case detail, the **Cases** list is collapsed under **All N cases**. Each entry shows the case id, its status, finding count and label. Selecting one selects that case and scrolls the detail into view. **Coverage gaps** is also collapsed: each uninstalled provider, why, and what installing it would add (a pairwise case count for gate and fuzz runs, the roles it would test for vector runs).
+
+**History** lists every report under `artifacts/v2/*/report.json`, newest first, one row per run: started time, kind, case count, verdict and run id. The kind is the report's mode label. The verdict reads "explained", or the number of new root causes in the warning color. Filters at the top narrow the rows by kind (All, Single case, Project gate, BIP-375 vectors, Random fuzz or Replay), by verdict (All, New problems or Explained), and by the run id, matched without regard to case. Selecting a row opens that run in Runs. Reports that cannot be read are listed with their errors under a collapsed **Unreadable reports** section.
+
+**Rules** lists the rules in `findings.yaml` at the repo root, one entry per rule: its title (or its id), status badge, what it matches (provider, role and class, where `*` or an empty field means any), its detail and its reference. Hit counts cover the newest 20 readable runs: how many of them matched the rule, and how many findings it matched. A rule that no run in that window matched reads "Not hit in last 20 runs". That can mean a fix has landed. Selecting a rule lists the recent runs it hit. Selecting one of those runs opens it in Runs with the rule's cause expanded in the overview.
