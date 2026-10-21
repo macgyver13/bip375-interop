@@ -80,9 +80,7 @@ def plan(spec: CaseSpec, coordinator_confirms: bool) -> tuple[Hop, ...]:
 
     hops = [Hop("create", Role.CREATE.value, "sp-create", spec.coordinator, "create")]
     if spec.resolver == COORDINATOR:
-        # TODO: in global mode the participant writes a global share while
-        # contributing, which the old phase contract only allows in resolve-sign,
-        # and a case with no silent payment output has nothing to contribute.
+        # TODO: a case with no silent payment output has nothing to contribute.
         names = [p.name for p in spec.participants]
         hops += [signer("contribute", name) for name in names]
         hops.append(Hop("coordinator-resolve", Role.RESOLVE.value, "sp-resolve", spec.coordinator,

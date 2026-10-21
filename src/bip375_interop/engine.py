@@ -157,7 +157,8 @@ def _addition_allowed(
     if change.scope == "output" and change.field == "script":
         return phase == "resolve-sign"
     if change.scope == "global" and change.field in {"sp_ecdh_share", "sp_dleq"}:
-        return phase == "resolve-sign" and _global_share_phase(scenario)
+        # A contribute phase in a global run only happens when a coordinator resolves.
+        return phase in {"contribute", "resolve-sign"} and _global_share_phase(scenario)
     return False
 
 

@@ -245,3 +245,17 @@ def test_coordinator_hops_ask_for_keyless_resolution(tmp_path):
     assert payload(coordinator, "coordinator-resolve", False)["as"] == "coordinator"
     assert payload(TWO, "confirm", True)["as"] == "coordinator"
     assert "as" not in payload(TWO, "signer", True)
+
+
+def test_global_share_is_allowed_while_contributing_for_a_coordinator_resolver():
+    from bip375_interop.engine import _addition_allowed
+    from bip375_interop.psbt_maps import DiffSummary, FieldChange
+    from sp_interop import legacy
+    from sp_interop.case import CaseSpec
+
+    spec = CaseSpec.from_yaml(ONE_GLOBAL + "resolver: coordinator\n")
+    scenario = legacy.scenario(spec)
+    share = FieldChange("global", None, "sp_ecdh_share", "07" + "02" * 33, None, "03" * 33)
+    diff = DiffSummary(added=(share,), removed=(), modified=())
+    assert _addition_allowed(scenario, "contribute", set(), share, diff)
+    assert not _addition_allowed(scenario, "sign", set(), share, diff)
