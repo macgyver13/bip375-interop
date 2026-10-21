@@ -30,6 +30,7 @@ enum Tab {
 enum Mode {
     Vectors,
     Gate,
+    Fuzz,
     #[default]
     Case,
 }
@@ -56,6 +57,12 @@ pub struct State {
     gate_project: Option<String>,
     budget: String,
     prevouts: Prevouts,
+    fuzz_seed: String,
+    fuzz_budget: String,
+    fuzz_max_cases: String,
+    fuzz_sample: f32,
+    /// The pinned case name for Promote, prefilled with the selected case id.
+    promote_name: String,
     preview: Option<(String, Vec<String>)>,
     job: Option<Job>,
     progress: String,
@@ -71,6 +78,10 @@ enum Purpose {
     Preview(String),
     /// `providers --json`.
     Providers,
+    /// `replay` of one case. Its new report opens in Runs.
+    Replay,
+    /// `promote` of one case into cases/pinned.
+    Promote,
 }
 
 struct Job {
@@ -84,6 +95,13 @@ enum Event {
     Finished { code: i32, stdout: String, stderr: String },
 }
 
+/// A case in a run: the run's report.json and the case id.
+#[derive(Clone, Debug, PartialEq)]
+struct CaseRef {
+    report: PathBuf,
+    case: String,
+}
+
 /// What one frame's clicks ask for. Rendering only reads the state, and these
 /// requests are applied after the frame.
 #[derive(Default)]
@@ -93,6 +111,9 @@ struct Picks {
     hop: Option<usize>,
     tab: Option<Tab>,
     open_html: Option<PathBuf>,
+    /// The case to replay, and whether to replay it on regtest.
+    replay: Option<(CaseRef, bool)>,
+    promote: Option<CaseRef>,
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
@@ -131,6 +152,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
                 state.reload(root);
             }
             let mut picks = Picks::default();
+            let idle = state.job.is_none();
+            let mut promote_name = std::mem::take(&mut state.promote_name);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 run_list(ui, state, &mut picks);
                 if let Some(Ok(report)) = state.current_run().map(|run| &run.report) {
@@ -140,15 +163,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
                     case_list(ui, report, state.selected_case.as_deref(), &mut picks);
                 }
                 if let Some((run, report, case)) = state.current() {
-                    case_detail(ui, run, report, case, state.selected_hop, &mut picks);
+                    let detail = CaseDetail { run, report, case, selected_hop: state.selected_hop, idle };
+                    case_detail(ui, detail, &mut promote_name, &mut picks);
                 }
             });
-            state.apply(picks);
+            state.promote_name = promote_name;
+            state.apply(picks, root);
         }
         Tab::Findings => {
             let mut picks = Picks::default();
             egui::ScrollArea::vertical().show(ui, |ui| findings_screen(ui, state, &mut picks));
-            state.apply(picks);
+            state.apply(picks, root);
         }
     }
 }
@@ -190,7 +215,7 @@ impl State {
         Some((run, report, case))
     }
 
-    fn apply(&mut self, picks: Picks) {
+    fn apply(&mut self, picks: Picks, root: &Path) {
         if let Some(dir) = picks.run {
             self.select_run(dir);
         }
@@ -198,6 +223,7 @@ impl State {
             self.tab = tab;
         }
         if let Some(id) = picks.case {
+            self.promote_name = id.clone();
             self.selected_case = Some(id);
             self.selected_hop = None;
         }
@@ -208,6 +234,12 @@ impl State {
             if let Err(error) = open_html(&dir) {
                 self.error = Some(error);
             }
+        }
+        if let Some((source, regtest)) = picks.replay {
+            self.replay(root, &source, regtest);
+        }
+        if let Some(source) = picks.promote {
+            self.promote(root, &source);
         }
     }
 
@@ -221,6 +253,7 @@ impl State {
             },
             _ => None,
         };
+        self.promote_name = only_case.clone().unwrap_or_default();
         self.selected_run = Some(dir);
         self.selected_case = only_case;
         self.selected_hop = None;
@@ -239,6 +272,16 @@ impl State {
                 let args = gate_arguments(&project, &self.budget, self.prevouts, false);
                 (args, format!("gate for {project}"))
             }
+            Mode::Fuzz => {
+                let args = fuzz_arguments(
+                    &self.fuzz_seed,
+                    &self.fuzz_budget,
+                    &self.fuzz_max_cases,
+                    self.fuzz_sample,
+                    self.prevouts,
+                );
+                (args, format!("fuzz seed {}", self.fuzz_seed.trim()))
+            }
             Mode::Case => {
                 let case = self.case_path.trim().to_owned();
                 (case_run_arguments(&case, self.prevouts), format!("case {case}"))
@@ -246,6 +289,20 @@ impl State {
         };
         self.message = format!("Running {label}.");
         self.spawn(root, Purpose::Run, args, &format!("Starting {label}"));
+    }
+
+    /// Replays one case from its run's report, on the case's own backend or on regtest.
+    fn replay(&mut self, root: &Path, source: &CaseRef, regtest: bool) {
+        let args = replay_arguments(&source.report, &source.case, regtest);
+        self.message = format!("Replaying {}.", source.case);
+        self.spawn(root, Purpose::Replay, args, &format!("Replaying case {}", source.case));
+    }
+
+    /// Writes the case into cases/pinned under the name in the Promote field.
+    fn promote(&mut self, root: &Path, source: &CaseRef) {
+        let args = promote_arguments(&source.report, &source.case, &self.promote_name);
+        self.message = format!("Promoting {}.", source.case);
+        self.spawn(root, Purpose::Promote, args, &format!("Promoting case {}", source.case));
     }
 
     /// Lists the cases `gate --dry-run` would generate for the provider under test.
@@ -289,6 +346,8 @@ impl State {
                     Purpose::Run => self.finish(root, job.started, code, &stdout, &stderr),
                     Purpose::Preview(project) => self.finish_preview(project, code, &stdout, &stderr),
                     Purpose::Providers => self.finish_providers(code, &stdout, &stderr),
+                    Purpose::Replay => self.finish_replay(root, code, &stdout, &stderr),
+                    Purpose::Promote => self.finish_promote(code, &stdout, &stderr),
                 }
             }
         }
@@ -337,6 +396,46 @@ impl State {
         }
     }
 
+    /// Like `finish`, but the outcome comes from the replay's stdout JSON.
+    fn finish_replay(&mut self, root: &Path, code: i32, stdout: &str, stderr: &str) {
+        let summary = serde_json::from_str::<Value>(stdout).ok();
+        let report = summary
+            .as_ref()
+            .and_then(|summary| summary["report"].as_str())
+            .map(|path| root.join(path));
+        self.reload(root);
+        match (code, report) {
+            // Exit 0 and exit 1 both write the replay's report, as for a run.
+            (0 | 1, Some(report)) => {
+                self.error = None;
+                if let Some(dir) = report.parent() {
+                    self.select_run(dir.to_path_buf());
+                }
+                self.tab = Tab::Runs;
+                self.message = summary.as_ref().map_or_else(|| "Replay finished.".into(), replay_outcome);
+            }
+            _ => {
+                self.error = Some(error_detail(code, stderr));
+                self.message = format!("Replay failed (exit {code}).");
+            }
+        }
+    }
+
+    fn finish_promote(&mut self, code: i32, stdout: &str, stderr: &str) {
+        if code != 0 {
+            self.message = format!("Promote was refused (exit {code}).");
+            self.error = Some(error_detail(code, stderr));
+            return;
+        }
+        match promote_summary(stdout) {
+            Ok(message) => {
+                self.error = None;
+                self.message = message;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     fn finish_providers(&mut self, code: i32, stdout: &str, stderr: &str) {
         self.providers = Some(if code == 0 {
             v2_providers::parse(stdout)
@@ -348,7 +447,7 @@ impl State {
 
 /// The first line of a failed command's stderr, or the exit code when it printed nothing.
 fn error_detail(code: i32, stderr: &str) -> String {
-    let detail = stderr.trim().trim_start_matches("error: ");
+    let detail = stderr.trim().trim_start_matches("error: ").trim_start_matches("sp-interop: ");
     if detail.is_empty() {
         format!("exit code {code} with no stderr output")
     } else {
@@ -411,6 +510,7 @@ fn new_run_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) {
     ui.horizontal(|ui| {
         ui.radio_value(&mut state.mode, Mode::Vectors, "Vectors");
         ui.radio_value(&mut state.mode, Mode::Gate, "Gate");
+        ui.radio_value(&mut state.mode, Mode::Fuzz, "Fuzz");
         ui.radio_value(&mut state.mode, Mode::Case, "Case");
     });
     match state.mode {
@@ -418,6 +518,10 @@ fn new_run_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) {
             ui.label("Replays the BIP-375 vectors against every installed provider and judges each valid and invalid vector. The report opens in Runs.");
         }
         Mode::Gate => gate_controls(ui, state),
+        Mode::Fuzz => {
+            ui.label("Seeded random cases until the budget or the case limit stops the run. A finding that matches no rule is shrunk. The report opens in Runs.");
+            fuzz_controls(ui, state);
+        }
         Mode::Case => case_controls(ui, state),
     }
     let idle = state.job.is_none();
@@ -425,6 +529,7 @@ fn new_run_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) {
         && match state.mode {
             Mode::Vectors => true,
             Mode::Gate => state.gate_project.is_some(),
+            Mode::Fuzz => fuzz_ready(state),
             Mode::Case => !state.case_path.trim().is_empty(),
         };
     ui.horizontal(|ui| {
@@ -474,6 +579,30 @@ fn gate_controls(ui: &mut egui::Ui, state: &mut State) {
     }
 }
 
+fn fuzz_controls(ui: &mut egui::Ui, state: &mut State) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Seed");
+        ui.add(egui::TextEdit::singleline(&mut state.fuzz_seed).hint_text("0").desired_width(110.0));
+        if ui.button("Random").clicked() {
+            state.fuzz_seed = random_seed().to_string();
+        }
+        ui.label("Budget");
+        ui.add(egui::TextEdit::singleline(&mut state.fuzz_budget).hint_text("10m").desired_width(70.0));
+        ui.label("Max cases");
+        ui.add(egui::TextEdit::singleline(&mut state.fuzz_max_cases).hint_text("none").desired_width(70.0));
+        ui.radio_value(&mut state.prevouts, Prevouts::Offline, "Offline");
+        ui.radio_value(&mut state.prevouts, Prevouts::Regtest, "Regtest");
+    });
+    // A regtest chain runs every case on regtest, so the sample only applies offline.
+    ui.add_enabled_ui(state.prevouts == Prevouts::Offline, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Regtest sample");
+            ui.add(egui::Slider::new(&mut state.fuzz_sample, 0.0..=1.0).fixed_decimals(2))
+                .on_hover_text("Share of the offline cases that run on regtest instead.");
+        });
+    });
+}
+
 fn case_controls(ui: &mut egui::Ui, state: &mut State) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Case file");
@@ -511,7 +640,15 @@ fn run_list(ui: &mut egui::Ui, state: &State, picks: &mut Picks) {
 fn run_title(run: &Run, report: &Report) -> String {
     let name = if report.run_id.is_empty() { run.name() } else { report.run_id.clone() };
     let findings: usize = report.cases.iter().map(|case| case.findings.len()).sum();
-    format!("{name}   {}   {} cases, {findings} findings", report.started, report.cases.len())
+    format!("{name}   {}   {}   {} cases, {findings} findings", report.started, mode_text(report), report.cases.len())
+}
+
+/// The run's mode, with the seed for a fuzz run.
+fn mode_text(report: &Report) -> String {
+    match &report.fuzz {
+        Some(fuzz) if report.mode == "fuzz" => format!("fuzz seed {}", value_text(&fuzz.seed)),
+        _ => report.mode.clone(),
+    }
 }
 
 /// The vectors-mode summary: outcomes per provider and workflow role, then judge agreement.
@@ -645,18 +782,23 @@ fn finding_text(case: &Case, finding: &v2_report::Finding) -> String {
     format!("{}   {}   hop {hop}   {}", case.id, finding.class, finding.provider)
 }
 
-fn case_detail(
-    ui: &mut egui::Ui,
-    run: &Run,
-    report: &Report,
-    case: &Case,
+/// The case on screen and what its buttons may act on.
+struct CaseDetail<'a> {
+    run: &'a Run,
+    report: &'a Report,
+    case: &'a Case,
     selected_hop: Option<usize>,
-    picks: &mut Picks,
-) {
+    /// False while a job runs, so Replay and Promote stay disabled.
+    idle: bool,
+}
+
+fn case_detail(ui: &mut egui::Ui, detail: CaseDetail, promote_name: &mut String, picks: &mut Picks) {
+    let CaseDetail { run, report, case, selected_hop, idle } = detail;
     let hop_index = selected_hop
         .filter(|index| *index < case.hops.len())
         .or_else(|| case.hops.iter().position(needs_attention));
     let judges = judge_names(case);
+    let source = CaseRef { report: run.dir.join(v2_report::REPORT_JSON), case: case.id.clone() };
     ui.separator();
     ui.horizontal(|ui| {
         ui.heading(case.id.as_str());
@@ -668,52 +810,150 @@ fn case_detail(
     });
     ui.label(describe_case(case));
     ui.small(format!(
-        "Seed {}   Prevouts {}   Run {}   Checkouts {}",
+        "Seed {}   Backend {}   Run {}   Checkouts {}",
         value_text(&case.seed),
-        report.backend,
+        case_backend(case, report),
         report.run_id,
         checkout_state(report)
     ));
     ui.horizontal(|ui| {
-        ui.add_enabled(false, egui::Button::new("Replay")).on_disabled_hover_text("Replay arrives in M4.");
-        ui.add_enabled(false, egui::Button::new("Replay on regtest")).on_disabled_hover_text("Replay arrives in M4.");
+        let replay = ui.add_enabled(idle, egui::Button::new("Replay")).on_disabled_hover_text(RUNNING);
+        if replay.clicked() {
+            picks.replay = Some((source.clone(), false));
+        }
+        let regtest = ui.add_enabled(idle, egui::Button::new("Replay on regtest")).on_disabled_hover_text(RUNNING);
+        if regtest.clicked() {
+            picks.replay = Some((source.clone(), true));
+        }
     });
+    ui.horizontal(|ui| {
+        ui.label("Pinned name");
+        ui.add(egui::TextEdit::singleline(promote_name).hint_text(case.id.as_str()).desired_width(200.0));
+        let promote = ui.add_enabled(idle, egui::Button::new("Promote")).on_disabled_hover_text(RUNNING);
+        if promote.clicked() {
+            picks.promote = Some(source.clone());
+        }
+    });
+    ui.small("Promote writes cases/pinned/NAME.yaml from the case, or from its shrunk spec when it has one.");
     ui.strong("Hops");
     hop_table(ui, case, &judges, hop_index, picks);
     ui.group(|ui| judge_panel(ui, case, hop_index.and_then(|index| case.hops.get(index))));
     ui.group(|ui| final_panel(ui, report, case));
+    if let Some(shrunk) = &case.shrunk {
+        shrunk_panel(ui, shrunk, &source, idle, picks);
+    }
     ui.group(|ui| artifact_listing(ui, &run.dir.join(&case.id)));
 }
 
+const RUNNING: &str = "A run is in progress.";
+
+/// The fuzzer's shrunk spec and how many attempts it took, with Promote shrunk.
+fn shrunk_panel(ui: &mut egui::Ui, shrunk: &v2_report::Shrunk, source: &CaseRef, idle: bool, picks: &mut Picks) {
+    egui::CollapsingHeader::new("Shrunk case").default_open(true).show(ui, |ui| {
+        ui.label(format!("Shrunk in {} attempts. The spec below is the one Promote writes.", shrunk.attempts));
+        ui.monospace(spec_text(&shrunk.spec));
+        let promote = ui.add_enabled(idle, egui::Button::new("Promote shrunk")).on_disabled_hover_text(RUNNING);
+        if promote.clicked() {
+            picks.promote = Some(source.clone());
+        }
+    });
+}
+
+/// A JSON spec as YAML-ish lines: "key: value", nested keys indented by two spaces,
+/// and list items marked with a dash.
+fn spec_text(value: &Value) -> String {
+    let mut lines = Vec::new();
+    spec_lines(value, 0, &mut lines);
+    lines.join("\n")
+}
+
+fn spec_lines(value: &Value, indent: usize, lines: &mut Vec<String>) {
+    let pad = "  ".repeat(indent);
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                match inline_text(item) {
+                    Some(text) => lines.push(format!("{pad}{key}: {text}")),
+                    None => {
+                        lines.push(format!("{pad}{key}:"));
+                        spec_lines(item, indent + 1, lines);
+                    }
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                match inline_text(item) {
+                    Some(text) => lines.push(format!("{pad}- {text}")),
+                    None => {
+                        let mut nested = Vec::new();
+                        spec_lines(item, indent + 1, &mut nested);
+                        // The dash replaces the indent on the first line: "  - key: value".
+                        if let Some(first) = nested.first_mut() {
+                            *first = format!("{pad}- {}", first.trim_start());
+                        }
+                        lines.extend(nested);
+                    }
+                }
+            }
+        }
+        scalar => lines.push(format!("{pad}{}", inline_text(scalar).unwrap_or_default())),
+    }
+}
+
+/// The text of a scalar or an empty container. A non-empty object or array is None.
+fn inline_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) if map.is_empty() => Some("{}".into()),
+        Value::Array(items) if items.is_empty() => Some("[]".into()),
+        Value::Object(_) | Value::Array(_) => None,
+        Value::Null => Some("null".into()),
+        scalar => Some(value_text(scalar)),
+    }
+}
+
 fn hop_table(ui: &mut egui::Ui, case: &Case, judges: &[String], selected: Option<usize>, picks: &mut Picks) {
+    let (main, spend): (Vec<usize>, Vec<usize>) = (0..case.hops.len()).partition(|&index| !is_spend(&case.hops[index]));
     egui::Grid::new("v2-hops").striped(true).show(ui, |ui| {
-        for header in ["#", "Role", "Provider", "Status", "Invariants"] {
+        for header in ["#", "Role", "Provider", "Status", "Note", "Invariants"] {
             ui.strong(header);
         }
         for judge in judges {
             ui.strong(judge.as_str());
         }
         ui.end_row();
-        for (index, hop) in case.hops.iter().enumerate() {
-            let invariants = if hop.invariants.ok {
-                ("ok".to_owned(), None)
-            } else {
-                ("fail".to_owned(), tone(ui.visuals(), "fail"))
-            };
-            let mut cells = vec![
-                (hop.n.to_string(), None),
-                (hop.role.clone(), None),
-                (provider_of(hop).to_owned(), None),
-                (hop.status.clone(), tone(ui.visuals(), &hop.status)),
-                invariants,
-            ];
-            cells.extend(judges.iter().map(|judge| vote_cell(ui.visuals(), hop, judge)));
-            if select_row(ui, selected == Some(index), &cells) {
-                picks.hop = Some(index);
-            }
+        for index in main {
+            hop_row(ui, &case.hops[index], index, judges, selected == Some(index), picks);
+        }
+        if !spend.is_empty() {
+            ui.strong("Spend");
             ui.end_row();
+            for index in spend {
+                hop_row(ui, &case.hops[index], index, judges, selected == Some(index), picks);
+            }
         }
     });
+}
+
+fn hop_row(ui: &mut egui::Ui, hop: &Hop, index: usize, judges: &[String], selected: bool, picks: &mut Picks) {
+    let invariants = if hop.invariants.ok {
+        ("ok".to_owned(), None)
+    } else {
+        ("fail".to_owned(), tone(ui.visuals(), "fail"))
+    };
+    let mut cells = vec![
+        (hop.n.to_string(), None),
+        (hop.role.clone(), None),
+        (provider_of(hop).to_owned(), None),
+        (hop.status.clone(), tone(ui.visuals(), &hop.status)),
+        (hop.note.clone().unwrap_or_default(), None),
+        invariants,
+    ];
+    cells.extend(judges.iter().map(|judge| vote_cell(ui.visuals(), hop, judge)));
+    if select_row(ui, selected, &cells) {
+        picks.hop = Some(index);
+    }
+    ui.end_row();
 }
 
 /// One clickable cell per column. Clicking any cell selects the hop.
@@ -794,8 +1034,8 @@ fn final_panel(ui: &mut egui::Ui, report: &Report, case: &Case) {
             with_reason(&receiver.reason)
         ));
     }
-    let backend = report.backend.as_str();
-    ui.label(format!("BIP-376 spend: {}", check_text(&result.spend, backend)));
+    let backend = case_backend(case, report);
+    ui.label(format!("BIP-376 spend: {}", spend_text(&result.spend, backend)));
     ui.label(format!("Mempool: {}", check_text(&result.mempool, backend)));
     ui.label(format!("Mined: {}", check_text(&result.mined, backend)));
 }
@@ -901,6 +1141,29 @@ fn value_text(value: &Value) -> String {
     }
 }
 
+/// The backend a case ran on. Reports without a per-case backend fall back to the run's.
+fn case_backend<'a>(case: &'a Case, report: &'a Report) -> &'a str {
+    if case.backend.is_empty() {
+        &report.backend
+    } else {
+        &case.backend
+    }
+}
+
+/// The BIP-376 spend verdict and reason from `final.spend`, or the same "not run" text
+/// the other checks use when the spend block is absent.
+fn spend_text(spend: &Value, backend: &str) -> String {
+    match spend["verdict"].as_str() {
+        Some(verdict) => format!("{verdict}{}", with_reason(spend["reason"].as_str().unwrap_or_default())),
+        None => check_text(spend, backend),
+    }
+}
+
+/// A hop after the transaction is final, grouped under the Spend heading.
+fn is_spend(hop: &Hop) -> bool {
+    hop.phase.as_deref() == Some("spend")
+}
+
 /// A mempool, mining or spend check. A null value means the check did not run.
 fn check_text(value: &Value, backend: &str) -> String {
     match value {
@@ -946,6 +1209,44 @@ fn case_label(item: &Value) -> String {
     }
 }
 
+/// A fuzz run needs a seed, a budget, and a case limit that is blank or a whole number.
+fn fuzz_ready(state: &State) -> bool {
+    let max_cases = state.fuzz_max_cases.trim();
+    state.fuzz_seed.trim().parse::<u64>().is_ok()
+        && !state.fuzz_budget.trim().is_empty()
+        && (max_cases.is_empty() || max_cases.parse::<u64>().is_ok())
+}
+
+/// A seed from the process's random hasher state, short enough to read and retype.
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish() % 1_000_000
+}
+
+/// The message for a finished replay, from its stdout JSON.
+fn replay_outcome(summary: &Value) -> String {
+    let case = summary["case"].as_str().unwrap_or("the case");
+    let status = summary["status"].as_str().unwrap_or("-");
+    match summary["reproduced"].as_bool() {
+        Some(true) => format!("Replay reproduced {case}: {status}."),
+        Some(false) => format!(
+            "Replay did not reproduce {case}. The original was {}, the replay is {status}.",
+            summary["original_status"].as_str().unwrap_or("-")
+        ),
+        None => format!("Replay finished: {case} is {status}."),
+    }
+}
+
+/// The message for a promote that wrote its file, from the command's stdout JSON.
+fn promote_summary(stdout: &str) -> Result<String, String> {
+    let written: Value =
+        serde_json::from_str(stdout).map_err(|error| format!("could not read the promote result: {error}"))?;
+    match (written["case"].as_str(), written["path"].as_str(), written["spec"].as_str()) {
+        (Some(case), Some(path), Some(spec)) => Ok(format!("Promoted {case} from the {spec} spec to {path}.")),
+        _ => Err("the promote result names no file".into()),
+    }
+}
+
 fn open_html(dir: &Path) -> Result<(), String> {
     let url = crate::report_url(&dir.join("report.html"))?;
     webbrowser::open(url.as_str()).map_err(|error| error.to_string())
@@ -984,6 +1285,46 @@ fn gate_arguments(project: &str, budget: &str, prevouts: Prevouts, dry_run: bool
         args.extend(strings(["--chain", "regtest"]));
     }
     args.push(if dry_run { "--dry-run" } else { "--progress-json" }.to_owned());
+    args
+}
+
+/// Seeded random cases. A regtest chain runs every case on regtest; an offline run sends
+/// the sample fraction instead, since the CLI rejects both at once. A blank limit is omitted.
+fn fuzz_arguments(seed: &str, budget: &str, max_cases: &str, sample: f32, prevouts: Prevouts) -> Vec<String> {
+    let mut args = strings(["-m", "sp_interop.cli", "fuzz", "--seed", seed.trim(), "--budget", budget.trim()]);
+    if prevouts == Prevouts::Regtest {
+        args.extend(strings(["--chain", "regtest"]));
+    } else {
+        args.extend(["--regtest-sample".to_owned(), format!("{sample:.2}")]);
+    }
+    let max_cases = max_cases.trim();
+    if !max_cases.is_empty() {
+        args.extend(strings(["--max-cases", max_cases]));
+    }
+    args.push("--progress-json".to_owned());
+    args
+}
+
+/// Replays one case alone. Without a chain the case runs on the backend its report recorded.
+fn replay_arguments(report: &Path, case: &str, regtest: bool) -> Vec<String> {
+    let mut args = strings(["-m", "sp_interop.cli", "replay"]);
+    args.push(report.display().to_string());
+    args.push(case.to_owned());
+    if regtest {
+        args.extend(strings(["--chain", "regtest"]));
+    }
+    args
+}
+
+/// Promotes a case under the given name. A blank name leaves the CLI default, the case id.
+fn promote_arguments(report: &Path, case: &str, name: &str) -> Vec<String> {
+    let mut args = strings(["-m", "sp_interop.cli", "promote"]);
+    args.push(report.display().to_string());
+    args.push(case.to_owned());
+    let name = name.trim();
+    if !name.is_empty() {
+        args.extend(strings(["--name", name]));
+    }
     args
 }
 
@@ -1329,5 +1670,150 @@ mod tests {
         let mut empty = State::default();
         empty.restore(None);
         assert!(empty.published.is_empty());
+    }
+
+    const FUZZ: &str = include_str!("../tests/fixtures/report-fuzz.json");
+
+    fn fuzz_state(tab: Tab, case: &str) -> State {
+        let report = v2_report::parse(FUZZ).unwrap();
+        let dir = PathBuf::from("/nonexistent/artifacts/v2/fuzz");
+        State {
+            loaded: true,
+            tab,
+            runs: vec![Run { dir: dir.clone(), report: Ok(report) }],
+            selected_run: Some(dir),
+            selected_case: Some(case.into()),
+            providers: Some(v2_providers::parse(PROVIDERS)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fuzz_arguments_follow_the_documented_cli() {
+        assert_eq!(
+            fuzz_arguments("1234", "10m", "", 0.25, Prevouts::Offline),
+            ["-m", "sp_interop.cli", "fuzz", "--seed", "1234", "--budget", "10m", "--regtest-sample", "0.25", "--progress-json"]
+        );
+        // A regtest chain runs every case there, so the sample is not sent with it.
+        assert_eq!(
+            fuzz_arguments(" 7 ", "90s", " 5 ", 0.9, Prevouts::Regtest),
+            ["-m", "sp_interop.cli", "fuzz", "--seed", "7", "--budget", "90s", "--chain", "regtest", "--max-cases", "5", "--progress-json"]
+        );
+    }
+
+    #[test]
+    fn fuzz_needs_a_seed_a_budget_and_a_whole_case_limit() {
+        let mut state = State { fuzz_seed: "42".into(), fuzz_budget: "10m".into(), ..Default::default() };
+        assert!(fuzz_ready(&state));
+        state.fuzz_max_cases = "3x".into();
+        assert!(!fuzz_ready(&state));
+        state.fuzz_max_cases = String::new();
+        state.fuzz_seed = "-1".into();
+        assert!(!fuzz_ready(&state));
+        state.fuzz_seed = "42".into();
+        state.fuzz_budget = " ".into();
+        assert!(!fuzz_ready(&state));
+    }
+
+    #[test]
+    fn replay_arguments_use_the_recorded_backend_or_regtest() {
+        let report = Path::new("artifacts/v2/run-1/report.json");
+        assert_eq!(
+            replay_arguments(report, "fuzz-1234-0002", false),
+            ["-m", "sp_interop.cli", "replay", "artifacts/v2/run-1/report.json", "fuzz-1234-0002"]
+        );
+        assert_eq!(
+            replay_arguments(report, "fuzz-1234-0002", true),
+            ["-m", "sp_interop.cli", "replay", "artifacts/v2/run-1/report.json", "fuzz-1234-0002", "--chain", "regtest"]
+        );
+    }
+
+    #[test]
+    fn promote_arguments_pass_the_name_or_leave_the_case_id_default() {
+        let report = Path::new("artifacts/v2/run-1/report.json");
+        assert_eq!(
+            promote_arguments(report, "fuzz-1234-0002", "pinned-x"),
+            ["-m", "sp_interop.cli", "promote", "artifacts/v2/run-1/report.json", "fuzz-1234-0002", "--name", "pinned-x"]
+        );
+        assert_eq!(
+            promote_arguments(report, "fuzz-1234-0002", "  "),
+            ["-m", "sp_interop.cli", "promote", "artifacts/v2/run-1/report.json", "fuzz-1234-0002"]
+        );
+    }
+
+    #[test]
+    fn replay_and_promote_messages_read_the_stdout_json() {
+        let reproduced = json!({"case": "c1", "status": "finding", "original_status": "finding", "reproduced": true});
+        assert_eq!(replay_outcome(&reproduced), "Replay reproduced c1: finding.");
+        let drifted = json!({"case": "c1", "status": "clean", "original_status": "finding", "reproduced": false});
+        assert_eq!(
+            replay_outcome(&drifted),
+            "Replay did not reproduce c1. The original was finding, the replay is clean."
+        );
+        assert_eq!(
+            promote_summary(r#"{"case": "c1", "path": "cases/pinned/c1.yaml", "spec": "shrunk"}"#).unwrap(),
+            "Promoted c1 from the shrunk spec to cases/pinned/c1.yaml."
+        );
+        assert!(promote_summary("{}").is_err());
+    }
+
+    #[test]
+    fn promote_refusal_shows_the_cli_reason_as_the_error() {
+        let mut state = State::default();
+        state.finish_promote(2, "", "sp-interop: cases/pinned/x.yaml already exists; pick another --name\n");
+        assert_eq!(state.error.as_deref(), Some("cases/pinned/x.yaml already exists; pick another --name"));
+        assert_eq!(state.message, "Promote was refused (exit 2).");
+    }
+
+    #[test]
+    fn shrunk_spec_reads_as_indented_key_value_lines() {
+        let spec = json!({
+            "shape": "1 input, 1 SP output",
+            "outputs": [{"kind": "sp", "amount": 1000}],
+            "tags": [],
+            "meta": {"seed": 3}
+        });
+        assert_eq!(
+            spec_text(&spec),
+            "meta:\n  seed: 3\noutputs:\n  - amount: 1000\n    kind: sp\nshape: 1 input, 1 SP output\ntags: []"
+        );
+    }
+
+    #[test]
+    fn fuzz_mode_renders_its_controls_at_both_widths() {
+        let mut state = State { loaded: true, tab: Tab::NewRun, mode: Mode::Fuzz, providers: Some(v2_providers::parse(PROVIDERS)), ..Default::default() };
+        for width in [640.0, 900.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in ["Fuzz", "Seed", "Random", "Budget", "Max cases", "Regtest sample", "Offline", "Regtest", "Start"] {
+                assert!(texts.iter().any(|text| text == expected), "missing {expected:?} at {width}");
+            }
+            assert!(right_edge <= width, "New run fuzz mode overflows at {width}: {right_edge}");
+        }
+    }
+
+    #[test]
+    fn fuzz_run_list_names_the_mode_and_seed_and_case_detail_shows_the_new_panels() {
+        for (case, expected) in [
+            ("fuzz-1234-0001", ["Spend", "pruned finalized inputs 0", "BIP-376 spend: valid", "Backend offline"]),
+            ("fuzz-1234-0002", ["resolved-early", "Shrunk in 14 attempts. The spec below is the one Promote writes.", "BIP-376 spend: invalid: input 1 signature fails", "Backend regtest"]),
+        ] {
+            let mut state = fuzz_state(Tab::Runs, case);
+            for width in [640.0, 900.0] {
+                let (texts, right_edge) = render(&mut state, width);
+                assert!(texts.iter().any(|text| text.contains("fuzz seed 1234")), "run list lacks the seed at {width}");
+                for text in ["Replay", "Replay on regtest", "Promote", "Pinned name", "Hops"] {
+                    assert!(texts.iter().any(|shown| shown == text), "missing {text:?} at {width}");
+                }
+                for text in expected {
+                    assert!(texts.iter().any(|shown| shown == text || shown.contains(text)), "missing {text:?} for {case} at {width}");
+                }
+                assert!(right_edge <= width, "Case detail for {case} overflows at {width}: {right_edge}");
+            }
+        }
+        let mut state = fuzz_state(Tab::Runs, "fuzz-1234-0002");
+        let (texts, _) = render(&mut state, 640.0);
+        for expected in ["Shrunk case", "Promote shrunk", "  - amount: 1000"] {
+            assert!(texts.iter().any(|text| text.contains(expected)), "missing {expected:?}");
+        }
     }
 }
