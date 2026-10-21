@@ -57,7 +57,7 @@ def test_bad_config_is_a_setup_failure(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("argv", [
-    ["case", "run", "spec.yaml"], ["gate", "--project", "btclib"], ["vectors"],
+    ["gate", "--project", "btclib"], ["vectors"],
     ["fuzz", "--seed", "1", "--budget", "5m"], ["init", "--kit"], ["replay", "r.json", "c-1"],
 ])
 def test_later_milestones_exit_2(argv, capsys):
