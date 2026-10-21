@@ -3,14 +3,18 @@ run against the installed judges and role providers."""
 
 import base64
 import json
+from pathlib import Path
 
 import pytest
 
 from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
 from bip375_interop.test_seeds import mnemonic_for
-from sp_interop import vectors
+from sp_interop import cli, vectors
 from sp_interop.report import validate_report
 from sp_interop.roles import Role
+
+REPO = Path(__file__).resolve().parents[2]
+
 
 def _map(*fields):
     return PsbtMap(tuple(PsbtEntry(bytes(key), bytes(value)) for key, value in fields))
@@ -194,6 +198,17 @@ def test_spdk_role_tier(library_report):
         assert hops[step]["result"] == "pass", hops[step]
     creator = next(case for case in library_report["cases"] if case["id"] == "wf1-s1")
     assert creator["covered_by"] == "wf1-s2" and creator["hops"] == []
+
+
+def test_provider_check_on_a_judge(registry, capsys):
+    _installed(registry, "embit")
+    _installed(registry, vectors.REFERENCE)
+    code = cli.main(["--config", str(REPO / "interop.yaml"), "provider-check",
+                     str(REPO / "providers/embit.yaml")])
+    out = json.loads(capsys.readouterr().out)
+    assert out["provider"] == "embit" and out["missing_roles"] == []
+    assert out["roles"] == {"judge": "holds"}
+    assert code == 0
 
 
 @pytest.mark.device
