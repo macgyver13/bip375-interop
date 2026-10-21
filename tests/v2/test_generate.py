@@ -100,6 +100,7 @@ BASE = {
     "input-2-type": None, "input-2-sighash": None, "outputs": "sp-1", "finalizer": "btc",
     "extractor": "btc",
 }
+RESOLVE_ONLY = (["resolve"], ["global-share", "sighash-default"], True)
 SMALL = {
     "btc": PROVIDERS["btc"], "cold": PROVIDERS["cold"], "seed": PROVIDERS["seed"],
     "plain": (["create", "resolve"], [], True),
@@ -135,6 +136,8 @@ REJECTIONS = [
      {"signer-1": "dealer"}, "resolver-participant"),
     ({"btc": PROVIDERS["btc"], "cold": PROVIDERS["cold"]},
      {"resolver": "first"}, "resolver-first"),
+    ({"btc": PROVIDERS["btc"], "seed": RESOLVE_ONLY},
+     {"signer-1": "seed", "mode": "global", "resolver": "coordinator"}, "contribute-sign"),
 ]
 
 
@@ -158,6 +161,21 @@ def test_focus_must_be_installed_and_play_a_slot(tmp_path):
         gen.covering_rows(reg, "sparrow")
     with pytest.raises(ConfigurationError, match="plays no role"):
         gen.covering_rows(reg, "judge")
+
+
+def test_resolve_only_provider_is_the_sole_resolving_participant(tmp_path):
+    reg = registry(tmp_path, {**PROVIDERS, "seed": RESOLVE_ONLY})
+    rows = gen.covering_rows(reg, "seed")
+    assert rows
+    assert all(row["signer-1"] == "seed" and row["participants"] == 1
+               and row["mode"] == "global" and row["resolver"] == "last" for row in rows)
+
+
+def test_resolve_only_provider_never_shares_a_two_participant_row(tmp_path):
+    rows = gen.valid_rows(registry(tmp_path, {**PROVIDERS, "seed": RESOLVE_ONLY}))
+    assert any(row["signer-1"] == "seed" for row in rows)
+    assert not any(row["participants"] == 2 and "seed" in (row["signer-1"], row["signer-2"])
+                   for row in rows)
 
 
 def test_gaps_name_uninstalled_providers_with_what_they_add(tmp_path):

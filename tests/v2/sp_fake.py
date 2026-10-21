@@ -12,6 +12,9 @@ Environment:
                  mutate-amount  output 0 pays one more satoshi
                  reject         a judge votes reject
                  miss           a receiver finds nothing
+                 resolve-early  (sp-contribute) the contribution that gives every input its
+                                share also resolves output scripts and signs its inputs
+                 sign-early     (sp-contribute) the same contribution signs without resolving
 """
 
 import base64
@@ -134,12 +137,25 @@ def create(payload):
     return finish(PsbtV2(globals_map, tuple(inputs), tuple(outputs)), "sp-create")
 
 
+def with_scripts(outputs):
+    return tuple(add(item, entry(b"\x04", fake_script(item.get(b"\x09"), vout)))
+                 if item.get(b"\x09") is not None else item
+                 for vout, item in enumerate(outputs))
+
+
 def contribute(payload):
     psbt = decode(payload)
     mine = owned(psbt)
     inputs = tuple(add(item, *shares(b"\x1d", b"\x1e", psbt)) if index in mine else item
                    for index, item in enumerate(psbt.inputs))
-    return finish(PsbtV2(psbt.globals, inputs, psbt.outputs), "sp-contribute")
+    psbt = PsbtV2(psbt.globals, inputs, psbt.outputs)
+    # The last contributor is the one whose share completes every input.
+    last = all(any(e.key_type == 0x1d for e in item.entries) for item in inputs)
+    if last and FAULTS.get("sp-contribute") == "sign-early":
+        psbt = sign_inputs(psbt)
+    if last and FAULTS.get("sp-contribute") == "resolve-early":
+        psbt = sign_inputs(PsbtV2(psbt.globals, psbt.inputs, with_scripts(psbt.outputs)))
+    return finish(psbt, "sp-contribute")
 
 
 def sign_inputs(psbt):
@@ -165,10 +181,7 @@ def resolve(payload):
     elif mine:
         inputs = tuple(add(item, *shares(b"\x1d", b"\x1e", psbt)) if index in mine else item
                        for index, item in enumerate(inputs))
-    outputs = tuple(add(item, entry(b"\x04", fake_script(item.get(b"\x09"), vout)))
-                    if item.get(b"\x09") is not None else item
-                    for vout, item in enumerate(psbt.outputs))
-    return finish(sign_inputs(PsbtV2(globals_map, inputs, outputs)), "sp-resolve")
+    return finish(sign_inputs(PsbtV2(globals_map, inputs, with_scripts(psbt.outputs))), "sp-resolve")
 
 
 def sign(payload):

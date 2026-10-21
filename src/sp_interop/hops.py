@@ -20,7 +20,7 @@ from embit.base import EmbitError
 from bip375_interop.coordinator import assert_created_inputs, assert_resolution_preserves_signatures
 from bip375_interop.engine import _assert_phase_contract
 from bip375_interop.errors import InteropError
-from bip375_interop.psbt_maps import merge_psbts, semantic_diff
+from bip375_interop.psbt_maps import DiffSummary, merge_psbts, parse_psbt, semantic_diff
 from bip375_interop.suites import scenario_rounds
 from bip375_interop.test_seeds import mnemonic_for
 from bip375_interop.verification import VerificationError, require_input_utxos
@@ -44,6 +44,9 @@ _ROLES = {"contribute": "contribute", "resolve-sign": "resolve", "sign": "sign"}
 # A provider's output can break the invariant checks in any of these ways; each is
 # that provider's invariant violation, not a harness crash.
 _INVARIANT_ERRORS = (InteropError, EmbitError, ValueError, KeyError, IndexError)
+RESOLVED_EARLY = "resolved-early"
+_SP_INFO_KEY = b"\x09"                  # PSBT_OUT_SP_V0_INFO
+_SIGNATURE_KEY_TYPES = (0x02, 0x13)     # PSBT_IN_PARTIAL_SIG, PSBT_IN_TAP_KEY_SIG
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,15 @@ class Hop:
     stage: str | None          # judge stage of the resulting snapshot; None for extract
     participant: str | None = None
     phase: str | None = None   # old engine phase the diff is checked against
+
+
+def _resolves_outputs(produced: bytes, diff: DiffSummary) -> bool:
+    """Whether a contribution also added the script of a silent payment output."""
+
+    outputs = parse_psbt(produced).outputs
+    return any(change.scope == "output" and change.field == "script"
+               and outputs[change.index].get(_SP_INFO_KEY) is not None
+               for change in diff.added)
 
 
 def resolver_last(spec: CaseSpec) -> CaseSpec:
@@ -138,6 +150,7 @@ class _CaseRun:
         self.scenario = legacy.scenario(resolver_last(spec))
         self.findings: list[Finding] = []
         self.loaded: dict[str, str] = {}    # provider -> seed loaded by reset in this case
+        self.resolved_early: set[str] = set()   # participants whose contribute hop resolved outputs
         self.stopped = False
         self.current: bytes | None = None
         self.commitment: str | None = None
@@ -155,13 +168,18 @@ class _CaseRun:
         confirms = spec.resolver != COORDINATOR and self.pool.claims(spec.coordinator, "sp-resolve")
         hops = []
         for n, hop in enumerate(plan(spec, confirms), 1):
+            if hop.kind == "coordinator-resolve" and self.resolved_early:
+                # A participant already resolved the outputs, so this resolve only confirms.
+                hop = replace(hop, kind="confirm")
             record = {"n": n, "role": hop.role, "operation": hop.operation, "provider": hop.provider,
                       "status": "skipped", "artifact": None,
                       "invariants": {"ok": True, "failures": []}, "votes": []}
             if hop.participant is not None:
                 record["participant"] = hop.participant
             hops.append(record)
-            if not self.stopped:
+            if self._signed_while_resolving(hop):
+                record["reason"] = "signed while resolving early"
+            elif not self.stopped:
                 self._hop(n, hop, record)
             self._emit({"event": "hop", "case": spec.case_id, "n": n, "role": hop.role,
                         "operation": hop.operation, "provider": hop.provider,
@@ -206,14 +224,16 @@ class _CaseRun:
             record["artifact"] = f"{n:02d}-{hop.role}-{hop.provider}.psbt"
             (self.dir / record["artifact"]).write_bytes(produced)
         try:
-            self._check(n, hop, produced)
+            self._check(n, hop, produced, record)
         except _INVARIANT_ERRORS as exc:
             record["invariants"] = {"ok": False, "failures": [str(exc)]}
             self._stop("invariant-violation", hop.provider, hop.role, n, str(exc))
             return
         if hop.stage is None:
             return
-        votes = collect(self.pool, self.judges, hop.stage, psbt=self.current)
+        # A hop that resolved early leaves a snapshot with resolved outputs, so judge it as resolve.
+        stage = "resolve" if record.get("note") == RESOLVED_EARLY else hop.stage
+        votes = collect(self.pool, self.judges, stage, psbt=self.current)
         record["votes"] = [vote.to_dict() for vote in votes]
         (self.dir / f"{n:02d}-{hop.role}-{hop.provider}.votes.json").write_text(
             json.dumps(record["votes"], indent=2) + "\n")
@@ -248,7 +268,17 @@ class _CaseRun:
             return {"psbt": psbt, "commitment": self.commitment, "as": "coordinator"}
         return {"psbt": psbt, "commitment": self.commitment}
 
-    def _check(self, n: int, hop: Hop, produced: bytes) -> None:
+    def _signed_while_resolving(self, hop: Hop) -> bool:
+        """Whether a sign hop is skipped: its participant resolved early and signed every owned input."""
+
+        if hop.kind != "signer" or hop.phase != "sign" or hop.participant not in self.resolved_early:
+            return False
+        psbt = parse_psbt(self.current)
+        owned = [index for index, item in enumerate(self.spec.inputs) if item.owner == hop.participant]
+        return all(any(entry.key_type in _SIGNATURE_KEY_TYPES for entry in psbt.inputs[index].entries)
+                   for index in owned)
+
+    def _check(self, n: int, hop: Hop, produced: bytes, record: dict[str, Any]) -> None:
         """Run the hop's invariants and advance the case's current PSBT."""
 
         if hop.kind == "create":
@@ -276,7 +306,12 @@ class _CaseRun:
             assert_resolution_preserves_signatures(self.current, produced)
         merged, _ = merge_psbts(self.current, produced, "strict")
         if hop.kind == "signer":
-            _assert_phase_contract(self.scenario, hop.phase, hop.participant, diff)
+            phase = hop.phase
+            if phase == "contribute" and _resolves_outputs(produced, diff):
+                phase = "resolve-sign"
+                self.resolved_early.add(hop.participant)
+                record["note"] = RESOLVED_EARLY
+            _assert_phase_contract(self.scenario, phase, hop.participant, diff)
         elif hop.kind == "coordinator-resolve":
             # The coordinator owns no input: under resolve-sign that allows output
             # scripts (and a global share) and rejects any signature.
