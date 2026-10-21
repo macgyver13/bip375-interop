@@ -63,6 +63,8 @@ pub struct State {
     fuzz_sample: f32,
     /// The pinned case name for Promote, prefilled with the selected case id.
     promote_name: String,
+    /// Passes `--allow-dirty`, for checkouts with uncommitted work; such runs are not reproducible.
+    allow_dirty: bool,
     preview: Option<(String, Vec<String>)>,
     job: Option<Job>,
     progress: String,
@@ -314,6 +316,7 @@ impl State {
     }
 
     fn spawn(&mut self, root: &Path, purpose: Purpose, args: Vec<String>, progress: &str) {
+        let args = with_allow_dirty(args, self.allow_dirty);
         let (sender, receiver) = mpsc::channel();
         let root = root.to_path_buf();
         self.job = Some(Job { receiver, started: SystemTime::now(), purpose });
@@ -507,6 +510,7 @@ fn providers_screen(ui: &mut egui::Ui, state: &mut State) {
 
 fn new_run_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) {
     ui.strong("New run");
+    ui.checkbox(&mut state.allow_dirty, "Allow dirty checkouts (the run is marked non-reproducible)");
     ui.horizontal(|ui| {
         ui.radio_value(&mut state.mode, Mode::Vectors, "Vectors");
         ui.radio_value(&mut state.mode, Mode::Gate, "Gate");
@@ -1336,6 +1340,14 @@ fn case_run_arguments(case: &str, prevouts: Prevouts) -> Vec<String> {
     args.into_iter().map(str::to_string).collect()
 }
 
+/// Inserts the global `--allow-dirty` flag right after `-m sp_interop.cli` when asked.
+fn with_allow_dirty(mut args: Vec<String>, allow_dirty: bool) -> Vec<String> {
+    if allow_dirty && args.len() >= 2 && args[0] == "-m" && args[1] == "sp_interop.cli" {
+        args.insert(2, "--allow-dirty".to_owned());
+    }
+    args
+}
+
 /// Runs one `sp_interop.cli` command, forwarding its `--progress-json` events to `sender`.
 /// Returns the exit code, stdout, and the stderr lines that were not progress events.
 fn run_cli(root: &Path, args: &[String], sender: Sender<Event>) -> Result<(i32, String, String), String> {
@@ -1441,6 +1453,13 @@ mod tests {
             providers: Some(v2_providers::parse(PROVIDERS)),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn allow_dirty_is_a_global_flag_before_the_command() {
+        let args = with_allow_dirty(case_run_arguments("c.yaml", Prevouts::Offline), true);
+        assert_eq!(&args[..4], ["-m", "sp_interop.cli", "--allow-dirty", "case"]);
+        assert_eq!(with_allow_dirty(vectors_arguments(), false), vectors_arguments());
     }
 
     #[test]

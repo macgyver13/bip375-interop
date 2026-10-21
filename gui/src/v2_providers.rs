@@ -80,48 +80,46 @@ pub fn ladder_strip(ui: &mut egui::Ui, ladder: &Ladder) {
 }
 
 pub fn provider_table(ui: &mut egui::Ui, providers: &[Provider]) {
-    egui::Grid::new("v2-providers").striped(true).show(ui, |ui| {
-        for header in ["Provider", "Kind", "Kit", "State", "Roles"] {
-            ui.strong(header);
-        }
-        ui.end_row();
-        for provider in providers {
-            ui.vertical(|ui| {
-                ui.label(provider.id.as_str());
-                ui.small(provider.name.as_str());
-            });
-            ui.label(provider.kind.as_str());
-            ui.label(if provider.kit { "kit" } else { "" });
-            ui.vertical(|ui| {
-                ui.set_max_width(170.0);
-                ui.label(match (provider.installed, &provider.reason) {
-                    (true, _) => "installed".to_owned(),
-                    (false, Some(reason)) => format!("not installed: {reason}"),
-                    (false, None) => "not installed".to_owned(),
-                });
-            });
-            ui.vertical(|ui| {
-                ui.set_max_width(170.0);
-                ui.horizontal_wrapped(|ui| {
-                    for role in ROLES {
-                        role_chip(ui, role, provider.roles.iter().any(|claimed| claimed == role));
-                    }
-                });
-            });
+    // One narrow column per role keeps every cell on one line; the scroll area
+    // handles windows narrower than the table.
+    egui::ScrollArea::horizontal().id_salt("v2-providers-scroll").show(ui, |ui| {
+        egui::Grid::new("v2-providers").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+            for header in ["Provider", "Kind", "Kit", "State"] {
+                ui.strong(header);
+            }
+            for role in ROLES {
+                ui.strong(role);
+            }
             ui.end_row();
-        }
+            for provider in providers {
+                ui.vertical(|ui| {
+                    one_line(ui, RichText::new(provider.id.as_str()));
+                    one_line(ui, RichText::new(provider.name.as_str()).small().weak());
+                });
+                one_line(ui, RichText::new(provider.kind.as_str()));
+                one_line(ui, RichText::new(if provider.kit { "kit" } else { "" }));
+                ui.vertical(|ui| {
+                    ui.set_max_width(260.0);
+                    ui.label(match (provider.installed, &provider.reason) {
+                        (true, _) => "installed".to_owned(),
+                        (false, Some(reason)) => format!("not installed: {reason}"),
+                        (false, None) => "not installed".to_owned(),
+                    });
+                });
+                for role in ROLES {
+                    let claimed = provider.roles.iter().any(|claimed| claimed == role);
+                    one_line(ui, if claimed { RichText::new("\u{25CF}").strong() } else { RichText::new("\u{00B7}").weak() })
+                        .on_hover_text(if claimed { format!("claims {role}") } else { format!("does not claim {role}") });
+                }
+                ui.end_row();
+            }
+        });
     });
 }
 
-/// A claimed role is framed and bold, an unclaimed one is muted.
-fn role_chip(ui: &mut egui::Ui, role: &str, claimed: bool) {
-    if claimed {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(role).strong());
-        });
-    } else {
-        ui.label(RichText::new(role).weak());
-    }
+/// A label that never wraps, so a narrow cell cannot stack its letters vertically.
+fn one_line(ui: &mut egui::Ui, text: RichText) -> egui::Response {
+    ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend))
 }
 
 #[cfg(test)]
