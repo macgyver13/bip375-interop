@@ -1,0 +1,288 @@
+//! Reader for the `sp-interop.report/1` JSON that `sp_interop.report` writes.
+//!
+//! Every struct defaults its missing fields and ignores keys it does not know,
+//! so later milestones can add keys without breaking this view.
+
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub const SCHEMA: &str = "sp-interop.report/1";
+pub const RUNS_DIR: &str = "artifacts/v2";
+const REPORT_JSON: &str = "report.json";
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Report {
+    pub schema: String,
+    pub run_id: String,
+    pub started: String,
+    pub backend: String,
+    pub checkouts: BTreeMap<String, Checkout>,
+    pub cases: Vec<Case>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Checkout {
+    pub dirty: bool,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Case {
+    pub id: String,
+    pub seed: Value,
+    pub status: String,
+    pub hops: Vec<Hop>,
+    #[serde(rename = "final")]
+    pub final_result: Option<Final>,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Hop {
+    pub n: u64,
+    pub role: String,
+    pub provider: String,
+    pub status: String,
+    pub invariants: Invariants,
+    pub votes: Vec<Vote>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(default)]
+pub struct Invariants {
+    pub ok: bool,
+    pub failures: Vec<String>,
+}
+
+impl Default for Invariants {
+    /// A hop without an invariants block has passed them.
+    fn default() -> Self {
+        Self { ok: true, failures: Vec::new() }
+    }
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Vote {
+    pub judge: String,
+    pub verdict: String,
+    pub reason: String,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Final {
+    pub script: Script,
+    pub receivers: Vec<Receiver>,
+    pub mempool: Value,
+    pub mined: Value,
+    pub spend: Value,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Script {
+    pub verdict: String,
+    pub reason: String,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Receiver {
+    pub provider: String,
+    pub found: Value,
+    pub expected: Value,
+    pub verdict: String,
+    pub reason: String,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Finding {
+    pub class: String,
+    pub provider: String,
+    pub hop: Option<u64>,
+    pub reason: String,
+    pub rule: Option<String>,
+}
+
+/// One `artifacts/v2/<run>/` directory. An unreadable report is kept so the
+/// list can say so instead of hiding the run.
+#[derive(Debug)]
+pub struct Run {
+    pub dir: PathBuf,
+    pub report: Result<Report, String>,
+}
+
+impl Run {
+    pub fn name(&self) -> String {
+        self.dir
+            .file_name()
+            .map_or_else(|| self.dir.display().to_string(), |name| name.to_string_lossy().into_owned())
+    }
+}
+
+pub fn parse(text: &str) -> Result<Report, String> {
+    let report: Report = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    if report.schema != SCHEMA {
+        return Err(format!("unsupported report schema {:?}, expected {SCHEMA:?}", report.schema));
+    }
+    Ok(report)
+}
+
+/// Every run under the runs directory, newest first. Unreadable reports sort last.
+pub fn load_runs(root: &Path) -> Vec<Run> {
+    let Ok(entries) = std::fs::read_dir(root.join(RUNS_DIR)) else {
+        return Vec::new();
+    };
+    let mut runs: Vec<Run> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join(REPORT_JSON).is_file())
+        .map(|dir| {
+            let report = std::fs::read_to_string(dir.join(REPORT_JSON))
+                .map_err(|error| error.to_string())
+                .and_then(|text| parse(&text));
+            Run { dir, report }
+        })
+        .collect();
+    runs.sort_by_key(|run| {
+        let (readable, started) = match &run.report {
+            Ok(report) => (true, report.started.clone()),
+            Err(_) => (false, String::new()),
+        };
+        std::cmp::Reverse((readable, started, run.name()))
+    });
+    runs
+}
+
+/// The newest `report.json` under the runs directory written at or after `since`.
+pub fn report_written_since(root: &Path, since: SystemTime) -> Option<PathBuf> {
+    std::fs::read_dir(root.join(RUNS_DIR))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path().join(REPORT_JSON);
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            (modified >= since).then_some((modified, path))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const SAMPLE: &str = include_str!("../tests/fixtures/report-sample.json");
+
+    fn sample() -> Report {
+        parse(SAMPLE).unwrap()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("bip375-v2-{name}-{}-{stamp}", std::process::id()))
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn clean_case_has_no_findings_and_only_accept_votes() {
+        let report = sample();
+        let case = &report.cases[0];
+        assert_eq!(case.id, "sp-2of2-clean");
+        assert_eq!(case.status, "clean");
+        assert!(case.findings.is_empty());
+        assert_eq!(case.hops.len(), 4);
+        assert!(case.hops.iter().flat_map(|hop| &hop.votes).all(|vote| vote.verdict == "accept"));
+        let final_result = case.final_result.as_ref().unwrap();
+        assert_eq!(final_result.script.verdict, "valid");
+        assert_eq!(final_result.receivers.len(), 2);
+        assert!(final_result.spend.is_null());
+    }
+
+    #[test]
+    fn judge_split_names_the_rejecting_judge_and_the_hop_it_is_attributed_to() {
+        let case = &sample().cases[1];
+        let hop = &case.hops[1];
+        assert_eq!((hop.n, hop.provider.as_str()), (2, "coldcard"));
+        let reject = hop.votes.iter().find(|vote| vote.verdict == "reject").unwrap();
+        assert_eq!(reject.judge, "caravan");
+        assert!(reject.reason.contains("script pubkey"));
+        assert_eq!(case.findings.len(), 1);
+        assert_eq!(case.findings[0].class, "judge-split");
+        assert_eq!(case.findings[0].hop, Some(2));
+        assert!(case.findings[0].rule.is_none());
+    }
+
+    #[test]
+    fn provider_error_stops_later_hops_as_skipped_and_missing_blocks_default() {
+        let case = &sample().cases[2];
+        assert_eq!(case.status, "error");
+        assert_eq!(case.hops[1].status, "error");
+        assert!(case.hops[1].votes.is_empty());
+        for hop in &case.hops[2..] {
+            assert_eq!(hop.status, "skipped");
+            assert!(hop.votes.is_empty());
+            assert!(hop.invariants.ok);
+        }
+        assert!(case.final_result.is_none());
+        assert_eq!(case.findings[0].class, "provider-error");
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored_and_missing_keys_default() {
+        let report = parse(
+            r#"{"schema": "sp-interop.report/1", "future": [1, 2],
+                "cases": [{"id": "bare", "status": "clean", "extra": {"x": true}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(report.run_id, "");
+        assert!(report.checkouts.is_empty());
+        assert!(report.cases[0].hops.is_empty());
+        assert!(report.cases[0].findings.is_empty());
+    }
+
+    #[test]
+    fn other_schema_versions_and_non_objects_are_refused() {
+        assert!(parse(r#"{"schema": "sp-interop.report/2"}"#).is_err());
+        assert!(parse("[]").is_err());
+    }
+
+    #[test]
+    fn runs_are_listed_newest_first_and_unreadable_reports_last() {
+        let root = scratch("runs");
+        let report = |name: &str, started: &str| {
+            format!(r#"{{"schema": "{SCHEMA}", "run_id": "{name}", "started": "{started}", "cases": []}}"#)
+        };
+        write(&root.join(RUNS_DIR).join("run-old/report.json"), &report("run-old", "2026-10-19T09:00:00Z"));
+        write(&root.join(RUNS_DIR).join("run-new/report.json"), &report("run-new", "2026-10-20T09:00:00Z"));
+        write(&root.join(RUNS_DIR).join("run-bad/report.json"), "not json");
+        let runs = load_runs(&root);
+        let names: Vec<String> = runs.iter().map(Run::name).collect();
+        assert_eq!(names, ["run-new", "run-old", "run-bad"]);
+        assert!(runs[2].report.is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn report_written_since_finds_only_reports_at_or_after_the_time() {
+        let root = scratch("since");
+        let path = root.join(RUNS_DIR).join("run-x/report.json");
+        write(&path, &format!(r#"{{"schema": "{SCHEMA}"}}"#));
+        assert_eq!(report_written_since(&root, SystemTime::UNIX_EPOCH), Some(path));
+        assert_eq!(report_written_since(&root, SystemTime::now() + Duration::from_secs(3600)), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
