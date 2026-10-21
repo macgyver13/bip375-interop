@@ -78,6 +78,8 @@ Operations and payloads (PSBTs and transactions are canonical base64 / lowercase
 | `judge` | `{"psbt"?, "tx"?, "prevouts"?, "stage"}` | `{"verdict": "accept"\|"reject"\|"n/a", "reason"}` |
 | `scan` | `{"tx", "prevouts": [{"txid","vout","amount_sat","script_pubkey"}], "recipients": [{"id","scan_sk","spend_pk","labels": [int]}]}` | `{"found": [{"recipient","vout","amount_sat","label"?}]}` |
 
+`sp-resolve` with `"as": "coordinator"` in the payload asks a coordinator to resolve output scripts from the shares already present, without keys; without it, a signer resolves and signs its own inputs.
+
 Script types: `p2wpkh`, `p2tr-keypath` (match psbt-lab names). Features (used by the
 case generator's constraint filter): `global-share`, `per-input-share`, `co-owner`,
 `sighash-default`, `label-recipient`, `bip376`, `multi-recipient`.
