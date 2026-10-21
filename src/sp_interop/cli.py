@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import sys
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
+from bip375_interop.checkouts import inspect_checkout
 from bip375_interop.config import load_config
 from bip375_interop.errors import InteropError
 
+from .case import CaseSpec
 from .contract import ProviderClient
+from .findings import Finding, exit_code, load_rules, match
+from .hops import TX_VERIFY, judge_ids, run_case
 from .manifest import ProviderEntry, Registry, missing_roles
+from .pool import Pool
+from .prevouts import backend_for
+from .report import build_report, write_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -31,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("spec", type=Path)
     run.add_argument("--chain", choices=("regtest",))
     run.add_argument("--progress-json", action="store_true")
+    run.add_argument("--judges", help="comma list of judge provider ids (default: the case's)")
     vectors = commands.add_parser("vectors", help="BIP-375 vector tier")
     vectors.add_argument("--provider")
     vectors.add_argument("--vectors", type=Path)
@@ -102,14 +113,94 @@ def _providers(registry: Registry, as_json: bool, hello: bool) -> int:
     return 0
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _case_providers(spec: CaseSpec, registry: Registry, judges: tuple[str, ...]) -> list[str]:
+    """Every provider the case calls, in first-use order."""
+
+    named = [spec.coordinator, *(p.provider for p in spec.participants), *judges,
+             spec.finalizer, spec.extractor, *spec.receivers]
+    if TX_VERIFY in registry.providers:
+        named.append(TX_VERIFY)
+    return list(dict.fromkeys(named))
+
+
+def _case_run(args) -> int:
+    config = load_config(args.config)
+    if args.allow_dirty:
+        config = replace(config, allow_dirty=True)
+    registry = Registry.load(REPO_ROOT, config)
+    spec = CaseSpec.from_yaml(args.spec)
+    override = tuple(args.judges.split(",")) if args.judges else None
+    judges = judge_ids(spec, registry, override)
+    used = _case_providers(spec, registry, judges)
+    missing = [f"{provider_id} ({registry.providers[provider_id].reason})"
+               if provider_id in registry.providers else f"{provider_id} (no manifest)"
+               for provider_id in used
+               if provider_id != TX_VERIFY and not (
+                   provider_id in registry.providers and registry.providers[provider_id].installed)]
+    if missing:
+        print(f"sp-interop: case {spec.case_id} needs providers that are not installed: "
+              + ", ".join(missing), file=sys.stderr)
+        return 2
+    rules_path = REPO_ROOT / "findings.yaml"
+    rules = load_rules(rules_path) if rules_path.exists() else ()
+    checkouts = {}
+    for provider_id in used:
+        entry = registry.providers.get(provider_id)
+        name = entry.manifest.checkout if entry is not None and entry.installed else None
+        if name is not None and name not in checkouts:
+            state = inspect_checkout(config.checkouts[name], config.allow_dirty)
+            checkouts[name] = {"revision": state.revision, "dirty": state.dirty}
+    started = _now()
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    run_dir = config.artifact_root / "v2" / run_id
+
+    def progress(event: dict) -> None:
+        print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
+
+    backend = backend_for(args.chain or "offline", args.config)
+    pool = Pool(registry, log_dir=run_dir / "logs")
+    try:
+        case = run_case(spec, registry, backend, run_dir, pool,
+                        progress if args.progress_json else None, judges=override)
+    finally:
+        pool.close_all()
+        backend.close()
+    matches = match([Finding(f["class"], f["provider"], f["role"], f["hop"], f["reason"], case["id"])
+                     for f in case["findings"]], rules)
+    for item, matched in zip(case["findings"], matches):
+        item["rule"] = matched.rule.id if matched.rule is not None else None
+    code = exit_code(matches, rules, full_run=False)
+    providers = {
+        provider_id: {"installed": registry.providers[provider_id].installed,
+                      "implementation": pool.implementations.get(provider_id),
+                      "capabilities": pool.capabilities.get(provider_id),
+                      "kit": registry.providers[provider_id].manifest.kit,
+                      "missing_roles": list(pool.missing_roles.get(provider_id, ()))}
+        for provider_id in used if provider_id in registry.providers
+    }
+    report = build_report(run_id=run_id, mode="case", started=started, finished=_now(),
+                          backend=backend.name, profile=None, checkouts=checkouts,
+                          providers=providers, cases=[case], exit_code=code)
+    json_path, html_path = write_report(run_dir, report)
+    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
+                      "case": case["id"], "status": case["status"],
+                      "summary": report["summary"], "exit_code": code}, indent=2))
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command != "providers":
+    if args.command not in ("providers", "case"):
         # Filled in by later milestones (see docs/interop-v2-design.md).
-        name = "case run" if args.command == "case" else args.command
-        print(f"sp-interop: {name}: not implemented in this milestone", file=sys.stderr)
+        print(f"sp-interop: {args.command}: not implemented in this milestone", file=sys.stderr)
         return 2
     try:
+        if args.command == "case":
+            return _case_run(args)
         registry = Registry.load(REPO_ROOT, load_config(args.config))
         return _providers(registry, args.json, args.hello)
     except InteropError as exc:

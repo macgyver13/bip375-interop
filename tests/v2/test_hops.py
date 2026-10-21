@@ -1,0 +1,233 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from bip375_interop.models import HarnessConfig
+from sp_interop.case import CaseSpec
+from sp_interop.hops import run_case
+from sp_interop.manifest import Launch, ProviderEntry, ProviderManifest, Registry
+from sp_interop.pool import Pool
+from sp_interop.prevouts import OfflineBackend
+from sp_interop.roles import Role
+
+FAKE = Path(__file__).with_name("sp_fake.py")
+SRC = Path(__file__).resolve().parents[2] / "src"
+ROLES = {
+    "coord": ["create", "resolve"], "signer-a": ["contribute", "resolve", "sign"],
+    "signer-b": ["contribute", "resolve", "sign"], "fin": ["finalize", "extract"],
+    "judge-a": ["judge"], "judge-b": ["judge"], "tx-verify": ["judge"], "rcv": ["receive"],
+}
+
+ONE_GLOBAL = """
+seed: 1
+participants: [{name: alice, provider: signer-a, seed_id: test-a}]
+coordinator: coord
+finalizer: fin
+extractor: fin
+receivers: [rcv]
+contribution_mode: global
+inputs: [{owner: alice, type: p2wpkh, amount_sat: 100000}]
+outputs:
+  - {type: silent-payment, recipient: rcpt-1, amount_sat: 99000}
+  - {type: p2wpkh, amount_sat: 500}
+"""
+
+TWO = """
+seed: 2
+participants:
+  - {name: alice, provider: signer-a, seed_id: test-a}
+  - {name: bob, provider: signer-a, seed_id: test-b}
+coordinator: coord
+resolver: bob
+finalizer: fin
+extractor: fin
+receivers: [rcv]
+inputs:
+  - {owner: alice, type: p2wpkh, amount_sat: 60000}
+  - {owner: bob, type: p2tr-keypath, amount_sat: 50000, sighash: default}
+outputs:
+  - {type: silent-payment, recipient: rcpt-1, label: 3, amount_sat: 70000}
+  - {type: silent-payment, recipient: rcpt-2, amount_sat: 39000}
+  - {type: p2tr, amount_sat: 500}
+"""
+
+
+def manifest(provider_id, env):
+    return ProviderManifest(
+        id=provider_id, name=provider_id, kind="library", kit=False, checkout=None,
+        launch=Launch(argv=(sys.executable, str(FAKE)),
+                      env={"PYTHONPATH": str(SRC), "FAKE_NAME": provider_id, **env}),
+        roles=tuple(Role(role) for role in ROLES[provider_id]), features=())
+
+
+def fake_registry(tmp_path, faults=None, ops=None):
+    providers = {}
+    for provider_id in ROLES:
+        env = {}
+        if faults and provider_id in faults:
+            env["FAKE_FAULTS"] = faults[provider_id]
+        if ops and provider_id in ops:
+            env["FAKE_OPS"] = ops[provider_id]
+        providers[provider_id] = ProviderEntry(manifest(provider_id, env), True)
+    return Registry(tmp_path, HarnessConfig(tmp_path, {}), providers)
+
+
+@pytest.fixture
+def run(tmp_path):
+    pools = []
+
+    def go(text, faults=None, ops=None, events=None):
+        registry = fake_registry(tmp_path, faults, ops)
+        pool = Pool(registry)
+        pools.append(pool)
+        progress = events.append if events is not None else None
+        return run_case(CaseSpec.from_yaml(text), registry, OfflineBackend(), tmp_path / "art",
+                        pool, progress)
+
+    yield go
+    for pool in pools:
+        pool.close_all()
+
+
+def sequence(case):
+    return [(hop["role"], hop["provider"], hop.get("participant"), hop["status"])
+            for hop in case["hops"]]
+
+
+def test_one_participant_global_is_clean(run, tmp_path):
+    events = []
+    case = run(ONE_GLOBAL, events=events)
+    assert case["status"] == "clean", case["findings"]
+    assert sequence(case) == [
+        ("create", "coord", None, "ok"),
+        ("resolve", "signer-a", "alice", "ok"),
+        ("resolve", "coord", None, "ok"),
+        ("finalize", "fin", None, "ok"),
+        ("extract", "fin", None, "ok"),
+    ]
+    assert [vote["judge"] for vote in case["hops"][0]["votes"]] == ["judge-a", "judge-b"]
+    assert case["final"]["script"]["verdict"] == "valid"
+    assert case["final"]["receivers"] == [
+        {"provider": "rcv", "found": 1, "expected": 1, "verdict": "found", "reason": ""}]
+    directory = tmp_path / "art" / case["id"]
+    for name in ("case.yaml", "prevouts.json", "01-create-coord.psbt", "02-resolve-signer-a.psbt",
+                 "02-resolve-signer-a.diff.json", "02-resolve-signer-a.votes.json", "final.tx",
+                 "case.json"):
+        assert (directory / name).exists(), name
+    assert [e["event"] for e in events] == ["hop"] * 5 + ["case"]
+    assert events[-1]["status"] == "clean"
+
+
+def test_two_participants_resolver_second(run):
+    case = run(TWO)
+    assert case["status"] == "clean", case["findings"]
+    assert sequence(case) == [
+        ("create", "coord", None, "ok"),
+        ("contribute", "signer-a", "alice", "ok"),
+        ("resolve", "signer-a", "bob", "ok"),
+        ("sign", "signer-a", "alice", "ok"),
+        ("resolve", "coord", None, "ok"),
+        ("finalize", "fin", None, "ok"),
+        ("extract", "fin", None, "ok"),
+    ]
+    assert case["final"]["receivers"][0]["found"] == 2
+
+
+def test_resolver_first_participant_moves_it_last(run):
+    case = run(TWO.replace("resolver: bob", "resolver: alice"))
+    assert case["status"] == "clean", case["findings"]
+    assert [hop.get("participant") for hop in case["hops"][1:4]] == ["bob", "alice", "bob"]
+
+
+def test_coordinator_resolver(run):
+    case = run(TWO.replace("resolver: bob", "resolver: coordinator"))
+    assert case["status"] == "clean", case["findings"]
+    assert sequence(case) == [
+        ("create", "coord", None, "ok"),
+        ("contribute", "signer-a", "alice", "ok"),
+        ("contribute", "signer-a", "bob", "ok"),
+        ("resolve", "coord", None, "ok"),
+        ("sign", "signer-a", "alice", "ok"),
+        ("sign", "signer-a", "bob", "ok"),
+        ("finalize", "fin", None, "ok"),
+        ("extract", "fin", None, "ok"),
+    ]
+
+
+def test_coordinator_without_resolve_skips_the_confirmation(run):
+    case = run(ONE_GLOBAL, ops={"coord": "hello,sp-create"})
+    assert case["status"] == "clean"
+    assert [hop["role"] for hop in case["hops"]] == ["create", "resolve", "finalize", "extract"]
+
+
+def test_mutated_amount_is_an_invariant_violation_naming_the_signer(run):
+    case = run(ONE_GLOBAL, faults={"signer-a": "sp-resolve:mutate-amount"})
+    assert case["status"] == "finding"
+    [finding] = case["findings"]
+    assert finding["class"] == "invariant-violation"
+    assert (finding["provider"], finding["role"], finding["hop"]) == ("signer-a", "resolve", 2)
+    assert "output 0 amount" in finding["reason"]
+    assert case["hops"][1]["invariants"]["ok"] is False
+    assert [hop["status"] for hop in case["hops"][2:]] == ["skipped"] * 3
+    assert case["final"]["script"]["verdict"] == "skipped"
+
+
+def test_crashed_provider_skips_later_hops(run):
+    case = run(ONE_GLOBAL, faults={"fin": "finalize:crash"})
+    assert case["status"] == "error"
+    [finding] = case["findings"]
+    assert (finding["class"], finding["provider"], finding["role"]) == ("provider-error", "fin", "finalize")
+    assert "crashed" in finding["reason"]
+    assert [hop["status"] for hop in case["hops"][3:]] == ["crashed", "skipped"]
+
+
+def test_judge_split_is_attributed_to_the_hop_provider(run):
+    case = run(ONE_GLOBAL, faults={"judge-b": "judge:reject"})
+    assert case["status"] == "finding"
+    splits = [(f["class"], f["provider"], f["hop"]) for f in case["findings"]]
+    assert splits == [("judge-split", "coord", 1), ("judge-split", "signer-a", 2),
+                      ("judge-split", "coord", 3), ("judge-split", "fin", 4)]
+    assert "judge-b rejects: fake rejects create" in case["findings"][0]["reason"]
+
+
+def test_all_judges_reject(run):
+    case = run(ONE_GLOBAL, faults={"judge-a": "judge:reject", "judge-b": "judge:reject"})
+    assert {f["class"] for f in case["findings"]} == {"all-judges-reject"}
+    assert case["hops"][-1]["status"] == "ok"  # votes never stop the case
+
+
+def test_tx_verify_reject_is_a_consensus_reject(run):
+    case = run(ONE_GLOBAL, faults={"tx-verify": "judge:reject"})
+    assert case["final"]["script"]["verdict"] == "invalid"
+    [finding] = case["findings"]
+    assert (finding["class"], finding["provider"], finding["role"]) == ("consensus-reject", "fin", "extract")
+
+
+def test_receiver_miss(run):
+    case = run(ONE_GLOBAL, faults={"rcv": "scan:miss"})
+    assert case["status"] == "finding"
+    [finding] = case["findings"]
+    assert (finding["class"], finding["provider"], finding["role"]) == ("receiver-miss", "rcv", "receive")
+    assert case["final"]["receivers"][0]["verdict"] == "missed"
+
+
+def test_legacy_recipient_is_not_scanned(run):
+    case = run(ONE_GLOBAL.replace("recipient: rcpt-1", "recipient: recipient-a"))
+    assert case["status"] == "clean"
+    assert case["final"]["receivers"][0]["verdict"] == "n/a"
+
+
+def test_case_json_matches_return(run, tmp_path):
+    case = run(ONE_GLOBAL)
+    stored = json.loads((tmp_path / "art" / case["id"] / "case.json").read_text())
+    assert stored == case
+
+
+def test_failing_judge_votes_error_and_does_not_stop_the_case(run):
+    case = run(ONE_GLOBAL, faults={"judge-b": "judge:crash"})
+    assert case["status"] == "clean"
+    vote = case["hops"][0]["votes"][1]
+    assert vote["judge"] == "judge-b" and vote["verdict"] == "error"
+    assert "crashed" in vote["reason"]
