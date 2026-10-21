@@ -34,7 +34,7 @@ def _report(cases=(CASE,)):
         finished="2026-10-20T00:01:00Z", backend="offline", profile=None,
         checkouts={"spdk": {"revision": "abc", "dirty": False}},
         providers={"spdk": {"installed": True, "implementation": {}, "capabilities": {}, "kit": True}},
-        cases=list(cases), gaps=[{"provider": "jade", "reason": "not installed", "would_add": "sign"}],
+        cases=list(cases), gaps=[{"provider": "jade", "reason": "not installed", "roles": ["sign"]}],
         exit_code=1,
     )
 

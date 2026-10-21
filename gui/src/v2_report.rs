@@ -52,7 +52,22 @@ pub struct Coverage {
 pub struct Gap {
     pub provider: String,
     pub reason: Option<String>,
-    pub would_add: String,
+    /// Extra pairwise cases the provider would add (gate, fuzz). Older vector
+    /// reports wrote the role list here as text, so either shape is accepted.
+    pub would_add: Value,
+    /// Roles the provider would test (vector tier).
+    pub roles: Vec<String>,
+}
+
+impl Gap {
+    /// "3 pairwise cases", or the roles it would test, for display.
+    pub fn what_it_adds(&self) -> String {
+        match &self.would_add {
+            Value::Number(count) => format!("{count} pairwise cases"),
+            Value::String(text) => text.clone(),
+            _ => self.roles.join(", "),
+        }
+    }
 }
 
 /// The `vectors` block of a vectors-mode report: outcome counts per provider and
@@ -408,7 +423,12 @@ mod tests {
     fn coverage_gaps_name_the_provider_reason_and_roles_it_would_add() {
         let report = parse(VECTORS).unwrap();
         let gap = &report.coverage.gaps[0];
-        assert_eq!((gap.provider.as_str(), gap.would_add.as_str()), ("spdk", "finalize, extract"));
+        assert_eq!((gap.provider.as_str(), gap.would_add.as_u64()), ("spdk", Some(2)));
+        assert_eq!(gap.what_it_adds(), "2 pairwise cases");
+        let older: Gap = serde_json::from_str(r#"{"provider": "jade", "would_add": "sign, spend"}"#).unwrap();
+        assert_eq!(older.what_it_adds(), "sign, spend");
+        let vectors: Gap = serde_json::from_str(r#"{"provider": "jade", "roles": ["sign", "spend"]}"#).unwrap();
+        assert_eq!(vectors.what_it_adds(), "sign, spend");
         assert_eq!(gap.reason.as_deref(), Some("checkout spdk is not present"));
         assert!(sample().coverage.gaps.is_empty());
         assert!(sample().vectors.is_none());
@@ -464,5 +484,17 @@ mod tests {
         assert!(report.cases[0].hops[0].note.is_none());
         assert!(report.cases[0].hops[0].phase.is_none());
         assert!(report.cases[0].final_result.as_ref().unwrap().spend.is_null());
+    }
+
+    /// Opt-in check against real runs: `cargo test -- --ignored every_local_report_parses`.
+    #[test]
+    #[ignore]
+    fn every_local_report_parses() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let failures: Vec<String> = load_runs(root)
+            .into_iter()
+            .filter_map(|run| run.report.err().map(|error| format!("{}: {error}", run.dir.display())))
+            .collect();
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

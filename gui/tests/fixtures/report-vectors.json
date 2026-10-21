@@ -101,7 +101,7 @@
   ],
   "coverage": {
     "gaps": [
-      {"provider": "spdk", "reason": "checkout spdk is not present", "would_add": "finalize, extract"}
+      {"provider": "spdk", "reason": "checkout spdk is not present", "would_add": 2}
     ]
   },
   "summary": {"cases": 4, "clean": 2, "known": 1, "unmatched": 1, "errors": 0},

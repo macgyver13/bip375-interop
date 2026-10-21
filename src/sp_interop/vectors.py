@@ -699,7 +699,7 @@ def run(registry: Registry, vectors_path: Path, *, subjects: Sequence[str] | Non
         cases.append(case)
     full_run = not judges_only and subjects == role_subjects(registry) and judges == judges_of(registry)
     gaps = [{"provider": entry.manifest.id, "reason": entry.reason,
-             "would_add": ", ".join(role.value for role in entry.manifest.roles)}
+             "roles": [role.value for role in entry.manifest.roles]}
             for entry in registry.providers.values() if not entry.installed]
     report = build_report(
         run_id=run_id, mode="vectors", started=started, finished=_now(), backend="none",

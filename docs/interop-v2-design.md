@@ -299,7 +299,8 @@ matches a rule, 1 when any does not or a rule's finding disappeared in a full ru
           final: {script: {verdict, reason}, receivers: [{provider, found, expected, verdict, reason}],
                   mempool, mined, spend: {verdict: spent|spend-fail|n/a, reason, tx, mempool, mined}},
           findings: [{class, provider, role, hop, reason, rule}]}],
- coverage: {gaps: [{provider, reason, would_add}]},
+ coverage: {gaps: [{provider, reason, would_add?, roles?}]},   # would_add: pairwise case count
+                                                               # (gate, fuzz); roles: vector tier
  summary: {cases, clean, known, unmatched, errors}, exit_code}
 ```
 

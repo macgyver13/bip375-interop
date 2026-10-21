@@ -357,11 +357,12 @@ impl State {
     }
 
     fn finish(&mut self, root: &Path, started: SystemTime, code: i32, stdout: &str, stderr: &str) {
-        self.error = (code != 0).then(|| error_detail(code, stderr));
         let report = serde_json::from_str::<Value>(stdout)
             .ok()
             .and_then(|summary| summary["report"].as_str().map(|path| root.join(path)))
             .or_else(|| v2_report::report_written_since(root, started));
+        // Exit 1 with a report is an outcome (unmatched findings), not a failure.
+        self.error = (code != 0 && !(code == 1 && report.is_some())).then(|| error_detail(code, stderr));
         self.reload(root);
         match (code, report) {
             // Exit 0 means every finding matches a rule, exit 1 means some do not.
@@ -777,7 +778,7 @@ fn findings_screen(ui: &mut egui::Ui, state: &State, picks: &mut Picks) {
     }
     for gap in &report.coverage.gaps {
         let reason = gap.reason.as_deref().unwrap_or("not installed");
-        ui.label(format!("{}: {reason}. Would add {}.", gap.provider, gap.would_add));
+        ui.label(format!("{}: {reason}. Would add {}.", gap.provider, gap.what_it_adds()));
     }
 }
 
@@ -1633,7 +1634,7 @@ mod tests {
             "Unmatched findings (1)",
             "Matched findings (1)",
             "rule caravan-sighash-known   invalid-01   judge-split   hop 1   caravan",
-            "spdk: checkout spdk is not present. Would add finalize, extract.",
+            "spdk: checkout spdk is not present. Would add 2 pairwise cases.",
         ] {
             assert!(texts.iter().any(|text| text == expected), "missing {expected:?}");
         }

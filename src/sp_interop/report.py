@@ -109,8 +109,12 @@ def render_html(report: Mapping[str, Any]) -> str:
     gaps = report["coverage"].get("gaps", [])
     if gaps:
         parts.append("<section><h2>Coverage gaps</h2>")
+        # Case-generating runs say how many pairwise cases a provider would add;
+        # the vector tier says which roles it would test.
         parts.append(_table(["provider", "reason", "would add"],
-                            [[g.get("provider"), g.get("reason"), g.get("would_add")] for g in gaps]))
+                            [[g.get("provider"), g.get("reason"),
+                              f"{g['would_add']} pairwise cases" if "would_add" in g
+                              else ", ".join(g.get("roles", []))] for g in gaps]))
         parts.append("</section>")
     parts.append("</body></html>\n")
     return "".join(parts)
