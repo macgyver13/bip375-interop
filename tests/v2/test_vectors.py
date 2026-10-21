@@ -1,0 +1,211 @@
+"""Tier 0: semantic PSBT comparison, the workflow step model, and the vector tier
+run against the installed judges and role providers."""
+
+import base64
+import json
+
+import pytest
+
+from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
+from bip375_interop.test_seeds import mnemonic_for
+from sp_interop import vectors
+from sp_interop.report import validate_report
+from sp_interop.roles import Role
+
+def _map(*fields):
+    return PsbtMap(tuple(PsbtEntry(bytes(key), bytes(value)) for key, value in fields))
+
+
+def _psbt(globals_extra=(), input_extra=(), output_extra=(), outputs=1):
+    """A minimal one-input PSBTv2 with extra fields per map."""
+
+    base_globals = [(b"\x02", b"\x02\x00\x00\x00"), (b"\x04", b"\x01"), (b"\x05", bytes([outputs])),
+                    (b"\xfb", b"\x02\x00\x00\x00")]
+    base_input = [(b"\x0e", b"\x11" * 32), (b"\x0f", b"\x00\x00\x00\x00")]
+    base_output = [(b"\x03", (1000).to_bytes(8, "little")), (b"\x04", b"\x51\x20" + b"\x22" * 32)]
+    return PsbtV2(
+        _map(*base_globals, *globals_extra),
+        (_map(*base_input, *input_extra),),
+        tuple(_map(*base_output, *output_extra) for _ in range(outputs)),
+    ).serialize()
+
+
+SCAN = b"\x02" + b"\x33" * 32
+PUB = b"\x03" + b"\x44" * 32
+
+
+def test_identical_and_reordered_psbts_compare_equal():
+    psbt = _psbt(input_extra=[(b"\x1d" + SCAN, b"\x02" * 33), (b"\x06" + PUB, b"\x01" * 8)])
+    assert vectors.compare(psbt, psbt) == []
+    reordered = _psbt(input_extra=[(b"\x06" + PUB, b"\x01" * 8), (b"\x1d" + SCAN, b"\x02" * 33)])
+    assert vectors.compare(psbt, reordered) == []
+
+
+def test_missing_extra_and_changed_fields_are_reported():
+    expected = _psbt(input_extra=[(b"\x1d" + SCAN, b"\x02" * 33)])
+    assert vectors.compare(expected, _psbt()) == [
+        vectors.Difference("input[0]", "1d" + SCAN.hex(), "missing", "02" * 33)]
+    actual = _psbt(globals_extra=[(b"\x03", b"\x00" * 4)], input_extra=[(b"\x1d" + SCAN, b"\x03" * 33)])
+    differences = vectors.compare(expected, actual)
+    assert [(d.scope, d.kind) for d in differences] == [("global", "extra"), ("input[0]", "value")]
+    assert "differs: expected" in str(differences[1])
+
+
+def test_randomized_fields_compare_by_presence():
+    for key in (b"\x1e" + SCAN, b"\x13"):
+        assert vectors.compare(_psbt(input_extra=[(key, b"\x01" * 64)]),
+                               _psbt(input_extra=[(key, b"\x02" * 64)])) == []
+        assert vectors.compare(_psbt(input_extra=[(key, b"\x01" * 64)]), _psbt())[0].kind == "missing"
+    global_dleq = (b"\x08" + SCAN,)
+    assert vectors.compare(_psbt(globals_extra=[(*global_dleq, b"\x01" * 64)]),
+                           _psbt(globals_extra=[(*global_dleq, b"\x02" * 64)])) == []
+
+
+def test_deterministic_signatures_and_witnesses_compare_by_value():
+    # An ECDSA partial signature and an input's final witness (0x08, unlike the
+    # global DLEQ proof that shares the key type) must match exactly.
+    for key in (b"\x02" + PUB, b"\x08"):
+        differences = vectors.compare(_psbt(input_extra=[(key, b"\x01" * 70)]),
+                                      _psbt(input_extra=[(key, b"\x02" * 70)]))
+        assert [d.kind for d in differences] == ["value"]
+
+
+def test_output_count_difference():
+    differences = vectors.compare(_psbt(outputs=2), _psbt(outputs=1))
+    assert differences == [vectors.Difference("global", "05", "value", "02", "01"),
+                           vectors.Difference("outputs", "", "count", "2", "1")]
+
+
+# Against the BIP-375 vectors
+
+
+@pytest.fixture(scope="module")
+def vector_path(registry):
+    try:
+        path = vectors.default_path(registry)
+    except vectors.VectorError as exc:
+        pytest.skip(str(exc))
+    if not path.is_file():
+        pytest.skip(f"no vectors at {path}")
+    return path
+
+
+@pytest.fixture(scope="module")
+def vector_data(vector_path):
+    return json.loads(vector_path.read_text())
+
+
+def test_workflow_steps_and_roles(vector_data):
+    steps = vectors.workflow_steps(vector_data)
+    roles = [step.role for step in steps]
+    single = [None, Role.CREATE, Role.RESOLVE, Role.FINALIZE, Role.EXTRACT]
+    assert roles == single * 2 + [None, Role.CREATE, Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN,
+                                  Role.FINALIZE, Role.EXTRACT]
+    assert [step.id for step in steps[:5]] == ["wf1-s1", "wf1-s2", "wf1-s3", "wf1-s4", "wf1-s5"]
+    assert steps[-1].id == "wf3-s7"
+    by_id = {step.id: step for step in steps}
+    wallets = vector_data["wallets"]
+    assert vectors.step_wallet(by_id["wf3-s3"], wallets) == mnemonic_for("test-a")
+    assert vectors.step_wallet(by_id["wf3-s4"], wallets) == mnemonic_for("vector-zoo")
+    assert vectors.step_needs(by_id["wf1-s3"]) == ((Role.SIGN,), ("global-share",))
+    assert vectors.step_needs(by_id["wf3-s3"]) == ((), ("per-input-share", "co-owner"))
+    assert vectors.step_needs(by_id["wf3-s5"]) == ((), ("co-owner",))
+
+
+def test_manifest_from_the_updater_psbt(vector_data):
+    updater = vector_data["workflows"][1]
+    manifest = vectors.manifest_from_psbt(base64.b64decode(updater["expected"]["psbt"]))
+    creator = vector_data["workflows"][0]["supplementary"]
+    (inp,) = manifest["inputs"]
+    assert inp["txid"] == creator["inputs"][0]["prevout_txid"]
+    assert inp["sequence"] == creator["inputs"][0]["sequence"]
+    assert inp["script_pubkey_hex"] == updater["supplementary"]["inputs"][0]["witness_utxo"][18:]
+    assert inp["bip32_derivations"] == [{
+        "pubkey_hex": updater["supplementary"]["inputs"][0]["public_key"],
+        "master_fingerprint_hex": "73c5da0a",
+        "path": updater["supplementary"]["inputs"][0]["derivation_path"]}]
+    info = creator["outputs"][0]["sp_v0_info"]
+    assert manifest["recipients"] == [{"amount_sat": 95000, "scan_pubkey_hex": info[:66],
+                                       "spend_pubkey_hex": info[66:]}]
+
+
+def _installed(registry, provider_id):
+    entry = registry.get(provider_id)
+    if not entry.installed:
+        pytest.skip(f"{provider_id} not installed: {entry.reason}")
+
+
+def test_judge_tier_over_installed_judges(registry, vector_path):
+    _installed(registry, vectors.REFERENCE)
+    report = vectors.run(registry, vector_path, judges_only=True)
+    validate_report(report)
+    assert report["mode"] == "vectors"
+    assert len(report["cases"]) == 54
+    judges = report["vectors"]["judges"]
+    assert judges[vectors.REFERENCE] == {"agree": 52, "disagree": 0, "n/a": 0,
+                                         "not comparable": 2, "error": 0}
+    for judge, counts in judges.items():
+        assert counts["error"] == 0, judge
+        assert sum(counts.values()) == 54
+    by_id = {case["id"]: case for case in report["cases"]}
+    assert by_id["valid-00"]["expected"] == "not comparable"
+    for case in report["cases"]:
+        for finding in case["findings"]:
+            assert finding["class"] == "judge-split"
+            assert finding["provider"] != vectors.REFERENCE
+
+
+@pytest.fixture(scope="module")
+def library_report(registry, vector_path):
+    for provider_id in (vectors.REFERENCE, "btclib", "spdk"):
+        _installed(registry, provider_id)
+    return vectors.run(registry, vector_path, subjects=["btclib", "spdk"],
+                       judges=[vectors.REFERENCE])
+
+
+def _results(report, provider_id):
+    return {case["id"]: hop for case in report["cases"] if case["kind"] == "workflow"
+            for hop in case["hops"] if hop["provider"] == provider_id}
+
+
+def test_btclib_role_tier(library_report):
+    hops = _results(library_report, "btclib")
+    for step in ("wf1-s2", "wf2-s2", "wf3-s2"):
+        # The manifest always carries a sighash type and btclib adds a fallback
+        # locktime; neither is in the Updater's PSBT, and the reference accepts both.
+        assert hops[step]["result"] == "differs", hops[step]
+        assert all(" extra = " in d for d in hops[step]["differences"])
+    assert hops["wf3-s3"]["result"] == "pass"            # contribute
+    for step in ("wf1-s3", "wf2-s3", "wf3-s4", "wf3-s5"):
+        # Low-R grinding may change an ECDSA signature: differs, never fail.
+        assert hops[step]["result"] in ("pass", "differs"), hops[step]
+    for step in ("wf1-s4", "wf2-s4", "wf3-s6", "wf1-s5", "wf2-s5", "wf3-s7"):
+        assert hops[step]["result"] == "pass", hops[step]
+    assert library_report["vectors"]["roles"]["btclib"]["finalize"]["pass"] == 3
+
+
+def test_spdk_role_tier(library_report):
+    hops = _results(library_report, "spdk")
+    for step in ("wf1-s2", "wf2-s2", "wf3-s2"):
+        assert hops[step]["result"] in ("pass", "differs"), hops[step]
+    for step in ("wf1-s3", "wf2-s3", "wf3-s3", "wf3-s4", "wf3-s5"):
+        assert hops[step]["result"] == "unsupported", hops[step]
+    for step in ("wf1-s4", "wf2-s4", "wf3-s6", "wf1-s5", "wf2-s5", "wf3-s7"):
+        assert hops[step]["result"] == "pass", hops[step]
+    creator = next(case for case in library_report["cases"] if case["id"] == "wf1-s1")
+    assert creator["covered_by"] == "wf1-s2" and creator["hops"] == []
+
+
+@pytest.mark.device
+def test_coldcard_signer_steps(registry, vector_path):
+    for provider_id in (vectors.REFERENCE, "coldcard"):
+        _installed(registry, provider_id)
+    report = vectors.run(registry, vector_path, subjects=["coldcard"], judges=[vectors.REFERENCE])
+    hops = _results(report, "coldcard")
+    # Coldcard writes per-input shares only, so the global-share workflows do not apply.
+    for step in ("wf1-s3", "wf2-s3"):
+        assert hops[step]["result"] == "unsupported"
+        assert "global-share" in hops[step]["reason"]
+    assert hops["wf3-s3"]["result"] == "pass"            # contribute as test-a
+    assert hops["wf3-s4"]["result"] == "pass"            # resolve as vector-zoo
+    assert hops["wf3-s5"]["result"] in ("pass", "differs")
