@@ -217,10 +217,9 @@ def test_coldcard_signer_steps(registry, vector_path):
         _installed(registry, provider_id)
     report = vectors.run(registry, vector_path, subjects=["coldcard"], judges=[vectors.REFERENCE])
     hops = _results(report, "coldcard")
-    # Coldcard writes per-input shares only, so the global-share workflows do not apply.
+    # Global share as the sole owner; low-R ECDSA makes the signature differ.
     for step in ("wf1-s3", "wf2-s3"):
-        assert hops[step]["result"] == "unsupported"
-        assert "global-share" in hops[step]["reason"]
+        assert hops[step]["result"] in ("pass", "differs"), hops[step]
     assert hops["wf3-s3"]["result"] == "pass"            # contribute as test-a
     assert hops["wf3-s4"]["result"] == "pass"            # resolve as vector-zoo
     assert hops["wf3-s5"]["result"] in ("pass", "differs")

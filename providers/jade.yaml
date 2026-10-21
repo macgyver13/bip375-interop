@@ -7,4 +7,4 @@ launch:
   python: harness
   module: sp_interop.providers.jade
 roles: [contribute, resolve, sign, spend]
-features: [per-input-share, co-owner, sighash-default, bip376]
+features: [global-share, per-input-share, co-owner, sighash-default, bip376]

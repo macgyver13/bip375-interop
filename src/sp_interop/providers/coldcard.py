@@ -24,7 +24,7 @@ from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation
 
 OPERATIONS = ("hello", "reset", "sp-contribute", "sp-resolve", "sp-sign", "sp-spend")
 SCRIPT_TYPES = ("p2wpkh", "p2tr-keypath")
-FEATURES = ("per-input-share", "co-owner", "sighash-default", "bip376")
+FEATURES = ("global-share", "per-input-share", "co-owner", "sighash-default", "bip376")
 _PHASES = {"sp-contribute": "contribute", "sp-resolve": "resolve-sign", "sp-sign": "sign",
            "sp-spend": "spend"}
 

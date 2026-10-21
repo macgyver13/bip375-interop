@@ -8,4 +8,4 @@ launch:
   module: sp_interop.providers.coldcard
   env: {SP_INTEROP_CHECKOUT: "{checkout}"}
 roles: [contribute, resolve, sign, spend]
-features: [per-input-share, co-owner, sighash-default, bip376]
+features: [global-share, per-input-share, co-owner, sighash-default, bip376]
