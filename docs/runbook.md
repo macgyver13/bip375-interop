@@ -465,6 +465,18 @@ unlike Caravan it only validates `final.psbt` (`SpdkAdapter.snapshot_glob =
 bip375-interop run-generated scenarios/bip375-spdk-coldcard-jade-two-way.yaml
 ```
 
+Build stamps: `bip375-interop build spdk` (and `build coldcard`, `build jade`) writes a
+`<binary>.source` file beside each artifact it builds: `spdk-cli`, `spdk-coordinator` and
+`tx-verify` under the Cargo target directory, `unix/coldcard-mpy` and `build/flash_image.bin`
+in their checkouts. The stamp records the content of the tracked files the artifact is built
+from (per file, with a submodule's checked-out commit), as git sees the working tree at build
+time. `providers --json` reports the artifact `stale` when those files no longer match the
+stamp, and names the first file that changed. Commits of the same content, fresh checkouts,
+worktrees and new mtimes do not make an artifact stale. For a local spdk development build
+(`--config 'patch...'` as above), the spdk checkout's content is part of the stamp too.
+Manual builds (`cargo build` run by hand, an image built outside the harness) write no stamp,
+so `providers --json` reports them as untracked (`stale` null) until `build spdk` runs.
+
 Needs `spdk-cli/` built first: `cd spdk-cli && cargo build --release`. The harness runs
 `$CARGO_TARGET_DIR/release/spdk-cli` when that is set, else `spdk-cli/target/release/`.
 Its `Cargo.toml` depends on spdk's `psbt` crate by git URL pinned to a `rev` (the same commit silent-pay
