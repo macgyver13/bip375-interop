@@ -3,14 +3,12 @@
 ``path``, ``revision`` and ``dirty`` describe the checkout the provider is built from.
 ``revision`` is git HEAD, and ``jj_working_copy`` is the jj working-copy commit when it
 differs from HEAD (jj-colocated checkouts). ``runs`` and ``runs_revision`` are what the
-provider's hello reports, and are filled only when the caller ran hello. ``stale`` says
-whether the artifact that runs is older than the code it was built from. Anything the
-rules below cannot see is null.
+provider's hello reports, and are filled only when the caller ran hello.
 
-Mtimes are not trusted for "when the code changed": checkouts and worktrees rewrite them.
-The source changed at the newest of the last commit touching the relevant paths and the
-mtime of each tracked file with an uncommitted change. Only uncommitted files need their
-mtime, because a commit's own timestamp is what the history records.
+``stale`` compares content, not times: each harness build writes a stamp beside its artifact
+(see bip375_interop.stamp), and the artifact is stale when its sources no longer match the
+stamp. Without a stamp the artifact is untracked and ``stale`` is null. Libraries that run
+straight from their checkout are never stale.
 """
 
 from __future__ import annotations
@@ -21,6 +19,7 @@ from pathlib import Path
 from bip375_interop.checkouts import KNOWN_BYPRODUCTS, inspect_checkout
 from bip375_interop.errors import CheckoutError
 from bip375_interop.models import Checkout
+from bip375_interop.stamp import Source, judge
 
 from .manifest import ProviderEntry, Registry, rust_target
 from .providers.spdk import built_revisions
@@ -28,7 +27,6 @@ from .providers.spdk import built_revisions
 REPO = Path(__file__).resolve().parents[2]
 # Libraries that import straight from their checkout: nothing is built, so nothing can lag.
 FROM_SOURCE = frozenset({"btclib", "embit", "seedsigner", "bip375-reference"})
-LOCAL_SPDK = " (spdk is a local development build, so the whole spdk checkout counts)"
 
 
 def source_of(registry: Registry, entry: ProviderEntry, implementation: dict | None) -> dict:
@@ -75,12 +73,11 @@ def _state(checkout: Checkout) -> tuple[str | None, bool | None, str | None]:
 
 
 def _staleness(entry: ProviderEntry, checkout: Checkout | None) -> tuple[bool | None, str | None]:
-    """Whether the provider's artifact predates the code it is built from, by the provider's rule.
+    """Whether the provider's artifacts were built from what their sources contain now.
 
-    spdk runs spdk-cli, built from the pinned revisions in its Cargo.lock. A pinned build is
-    judged by spdk-cli/ in this repo; a local development build (which the lock records as
-    "local") is judged by the whole spdk checkout. tx-verify is judged by tx-verify/ in this
-    repo. The device emulators are judged by their whole checkout.
+    spdk runs spdk-cli and spdk-coordinator. A pinned build is judged by each crate in this
+    repo; a local development build (which the lock records as "local") also by the whole spdk
+    checkout. tx-verify is judged by its crate. The device emulators are judged by their checkout.
     """
 
     if not entry.installed:
@@ -88,57 +85,39 @@ def _staleness(entry: ProviderEntry, checkout: Checkout | None) -> tuple[bool | 
     provider_id = entry.manifest.id
     if provider_id in FROM_SOURCE:
         return False, None
-    if provider_id == "spdk" and built_revisions().get("spdk") != "local":
-        return _judge(rust_target() / "release" / "spdk-cli", REPO, ("spdk-cli",), ())
+    if provider_id == "spdk":
+        local = built_revisions().get("spdk") == "local"
+        if local and checkout is None:
+            return None, None
+        extra = {"checkout": Source(checkout.path, (), " in the spdk checkout",
+                                    " (spdk is a local development build)")} if local else {}
+        verdicts = [
+            judge(rust_target() / "release" / crate, "spdk", {"crate": Source(REPO, (crate,)), **extra})
+            for crate in ("spdk-cli", "spdk-coordinator")
+        ]
+        return _combine(verdicts)
     if provider_id == "tx-verify":
-        return _judge(rust_target() / "release" / "tx-verify", REPO, ("tx-verify",), ())
+        return judge(rust_target() / "release" / "tx-verify", "spdk",
+                     {"crate": Source(REPO, ("tx-verify",))})
     if checkout is None:
         return None, None
-    excluded = KNOWN_BYPRODUCTS.get(checkout.name, ())
-    if provider_id == "spdk":
-        return _judge(rust_target() / "release" / "spdk-cli", checkout.path, (), excluded, LOCAL_SPDK)
     if provider_id == "coldcard":
-        return _judge(checkout.path / "unix" / "coldcard-mpy", checkout.path, (), excluded)
+        return judge(checkout.path / "unix" / "coldcard-mpy", "coldcard", {"checkout": Source(checkout.path)})
     if provider_id == "jade":
-        return _judge(checkout.path / "build" / "flash_image.bin", checkout.path, (), excluded)
+        return judge(checkout.path / "build" / "flash_image.bin", "jade", {"checkout": Source(checkout.path)})
     return None, None
 
 
-def _judge(artifact: Path, repo: Path, scope: tuple[str, ...], excluded: tuple[str, ...],
-           note: str = "") -> tuple[bool | None, str | None]:
-    built = _mtime(artifact)
-    found = _last_change(repo, scope, excluded)
-    if built is None or found is None:
-        return None, None
-    changed_at, why = found
-    if built >= changed_at:
-        return False, None
-    return True, f"{why} after {artifact.name} was built{note}; rebuild it"
+def _combine(verdicts: list[tuple[bool | None, str | None]]) -> tuple[bool | None, str | None]:
+    """Stale if any artifact is stale, unknown if any is unknown, fresh only if all are."""
 
-
-def _last_change(repo: Path, scope: tuple[str, ...], excluded: tuple[str, ...]) -> tuple[float, str] | None:
-    """When the scoped code last changed, and a plain phrase naming what changed.
-
-    The newest of the last commit touching ``scope`` (empty scope means the whole repo) and the
-    mtime of each tracked file with an uncommitted change. Build byproducts in ``excluded`` are
-    skipped for uncommitted changes only.
-    """
-
-    paths = ["--", *scope] if scope else []
-    log = _git_text(repo, "log", "-1", "--format=%ct %h", "HEAD", *paths)
-    if log is None:
-        return None
-    found = None
-    if log.strip():
-        seconds, short = log.split()
-        names = (_git_text(repo, "log", "-1", "--format=", "--name-only", "HEAD", *paths) or "").splitlines()
-        where = names[0] if names else "the source"
-        found = (float(seconds), f"{where} changed in commit {short}")
-    for name in _uncommitted(repo, excluded, scope) or []:
-        mtime = _mtime(repo / name)
-        if mtime is not None and (found is None or mtime > found[0]):
-            found = (mtime, f"{name} has uncommitted changes")
-    return found
+    for stale, reason in verdicts:
+        if stale:
+            return stale, reason
+    for stale, reason in verdicts:
+        if stale is None:
+            return stale, reason
+    return False, None
 
 
 def _uncommitted(repo: Path, excluded: tuple[str, ...], scope: tuple[str, ...]) -> list[str] | None:
@@ -158,10 +137,3 @@ def _git_text(path: Path, *args: str) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip()
-
-
-def _mtime(path: Path) -> float | None:
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return None
