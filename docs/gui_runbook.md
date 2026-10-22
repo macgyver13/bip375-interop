@@ -71,6 +71,14 @@ For a vectors-mode report, a provider by role grid follows the overview, with pa
 
 **Providers** runs `python -m sp_interop.cli providers --json` and lists each provider with its kind, kit membership, installed state (or the reason it is not installed) and one column per role: a dot marks a claimed role, a faint dot an unclaimed one; hover a mark to name it. The table scrolls sideways in a narrow window. The ladder above the table shows Level 0 (Conformance, ready when `bip375-reference` is installed), Level 1 (Kit, ready when every kit provider is installed), Level 2 (Partners, a count of installed non-kit providers) and Level 3 (Published, ready when a published report path is set). The published path is saved with the app's settings. Refresh rereads the registry.
 
+Clicking any line of a provider's **Source** cell opens its delta panel below the table. The panel runs `providers --delta ID --baseline-lock LOCK --json` in the background, and it is read-only. Its header shows the provider id and the checkout path, with **Compare with** choosing the lock to compare against: `baseline/interop.lock` (BIP-375 baseline) or `baseline-musig2/interop.lock` (BIP-375 + MuSig2 baseline). Three sections follow:
+
+- **Uncommitted files** (open by default) lists the staged, unstaged and untracked files, each with its added and removed lines. A binary file reads "binary", and an untracked file counts all its lines as added.
+- **Changed since the build** (open when the build is stale) lists the tracked files that were added, removed or changed since the build stamp was written. A provider with no stamp says so, and so does one this harness does not build.
+- **Against baseline** gives the locked and live commits, the ahead and behind counts, the commit history and the changed files, as the Regression checks view does.
+
+For spdk, a note says the tested code is pinned in `spdk-cli/Cargo.toml`, with the pinned spdk and rust-psbt revisions, so the checkout's ahead and behind may not be what ran. A local development build gets no note. A section that cannot be read shows its reason in place of its rows. Right-click Copy works on paths and commit lines, **Copy all** copies the whole panel, and **Open in Regression checks** switches to the Regression checks view on the Live development profile. Clicks wait while another job runs.
+
 **New run** starts with **Allow dirty checkouts**. Tick it when any checkout has uncommitted work (a built Coldcard always does); it passes `--allow-dirty`, and the run is marked non-reproducible. Without it such a run stops with exit 2, "checkout is dirty". Then pick one of four modes:
 
 - **Vectors** runs `sp_interop.cli vectors` against every installed provider. The vectors command has no progress flag, so the view shows a spinner until the report opens in Runs.

@@ -122,6 +122,30 @@ def judge(artifact: Path, build_name: str, sources: Mapping[str, Source]) -> tup
     return False, None
 
 
+def changed_files(artifact: Path, sources: Mapping[str, Source]) -> list[dict[str, str]]:
+    """The tracked files whose blob differs from the stamp: {"source", "path", "change"} each.
+
+    ``change`` is "added", "removed" or "changed". The stamp must exist (see ``judge``).
+    """
+
+    stored = json.loads(stamp_path(artifact).read_text())
+    changes = []
+    for key in sorted((set(stored) - {"revisions"}) | set(sources)):
+        recorded = stored.get(key, {}).get("files", {})
+        if key in sources:
+            current = snapshot(sources[key].repo, sources[key].scope)
+            if current is None:
+                raise StampError(f"cannot read the source of {artifact.name} ({key}) in {sources[key].repo}")
+        else:
+            current = {}
+        for path in sorted(set(recorded) | set(current)):
+            before, after = recorded.get(path), current.get(path)
+            if before != after:
+                change = "added" if before is None else "removed" if after is None else "changed"
+                changes.append({"source": key, "path": path, "change": change})
+    return changes
+
+
 def _first_change(stored: Mapping[str, str], current: Mapping[str, str]) -> str | None:
     for path in sorted(set(stored) | set(current)):
         if stored.get(path) != current.get(path):

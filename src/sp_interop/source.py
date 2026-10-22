@@ -72,6 +72,35 @@ def _state(checkout: Checkout) -> tuple[str | None, bool | None, str | None]:
     return head, dirty, working_copy if differs else None
 
 
+def stamp_targets(entry: ProviderEntry, checkout: Checkout | None) -> list[tuple[str, Path, dict[str, Source]]]:
+    """The artifacts a harness build stamps for a provider: (build name, artifact, its stamp's sources).
+
+    Empty when nothing is built for the provider here: libraries that run from their checkout,
+    and a local spdk build whose checkout is not configured.
+    """
+
+    provider_id = entry.manifest.id
+    if provider_id in FROM_SOURCE:
+        return []
+    if provider_id == "spdk":
+        local = built_revisions().get("spdk") == "local"
+        if local and checkout is None:
+            return []
+        extra = {"checkout": Source(checkout.path, (), " in the spdk checkout",
+                                    " (spdk is a local development build)")} if local else {}
+        return [("spdk", rust_target() / "release" / crate, {"crate": Source(REPO, (crate,)), **extra})
+                for crate in ("spdk-cli", "spdk-coordinator")]
+    if provider_id == "tx-verify":
+        return [("spdk", rust_target() / "release" / "tx-verify", {"crate": Source(REPO, ("tx-verify",))})]
+    if checkout is None:
+        return []
+    if provider_id == "coldcard":
+        return [("coldcard", checkout.path / "unix" / "coldcard-mpy", {"checkout": Source(checkout.path)})]
+    if provider_id == "jade":
+        return [("jade", checkout.path / "build" / "flash_image.bin", {"checkout": Source(checkout.path)})]
+    return []
+
+
 def _staleness(entry: ProviderEntry, checkout: Checkout | None) -> tuple[bool | None, str | None]:
     """Whether the provider's artifacts were built from what their sources contain now.
 
@@ -82,30 +111,12 @@ def _staleness(entry: ProviderEntry, checkout: Checkout | None) -> tuple[bool | 
 
     if not entry.installed:
         return None, None
-    provider_id = entry.manifest.id
-    if provider_id in FROM_SOURCE:
+    if entry.manifest.id in FROM_SOURCE:
         return False, None
-    if provider_id == "spdk":
-        local = built_revisions().get("spdk") == "local"
-        if local and checkout is None:
-            return None, None
-        extra = {"checkout": Source(checkout.path, (), " in the spdk checkout",
-                                    " (spdk is a local development build)")} if local else {}
-        verdicts = [
-            judge(rust_target() / "release" / crate, "spdk", {"crate": Source(REPO, (crate,)), **extra})
-            for crate in ("spdk-cli", "spdk-coordinator")
-        ]
-        return _combine(verdicts)
-    if provider_id == "tx-verify":
-        return judge(rust_target() / "release" / "tx-verify", "spdk",
-                     {"crate": Source(REPO, ("tx-verify",))})
-    if checkout is None:
+    targets = stamp_targets(entry, checkout)
+    if not targets:
         return None, None
-    if provider_id == "coldcard":
-        return judge(checkout.path / "unix" / "coldcard-mpy", "coldcard", {"checkout": Source(checkout.path)})
-    if provider_id == "jade":
-        return judge(checkout.path / "build" / "flash_image.bin", "jade", {"checkout": Source(checkout.path)})
-    return None, None
+    return _combine([judge(artifact, build_name, sources) for build_name, artifact, sources in targets])
 
 
 def _combine(verdicts: list[tuple[bool | None, str | None]]) -> tuple[bool | None, str | None]:
