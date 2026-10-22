@@ -22,6 +22,7 @@ from . import vectors as vector_tier
 from .case import CaseSpec
 from .compare import compare as compare_reports, render_text
 from .contract import ProviderClient
+from .delta import delta
 from .findings import Finding, exit_code, load_rules, match
 from .fuzz import OFFLINE, REGTEST, Backends, shrink, signatures, stream, write_pinned
 from .generate import coverage_gaps, pairwise
@@ -46,6 +47,10 @@ def _parser() -> argparse.ArgumentParser:
     providers.add_argument("--json", action="store_true")
     providers.add_argument("--hello", action="store_true",
                            help="start each installed provider and show its capabilities")
+    providers.add_argument("--delta", metavar="ID",
+                           help="compare one provider's checkout with its build stamp and the baseline lock")
+    providers.add_argument("--baseline-lock", type=Path,
+                           help="lock that --delta compares against (default baseline/interop.lock)")
     case = commands.add_parser("case", help="run one case spec")
     case_commands = case.add_subparsers(dest="case_command", required=True)
     run = case_commands.add_parser("run")
@@ -628,6 +633,10 @@ def main(argv: list[str] | None = None) -> int:
             return _promote(args)
         registry = Registry.load(REPO_ROOT, load_config(args.config),
                                          include_psbtlab=args.psbtlab)
+        if args.delta:
+            lock = args.baseline_lock or REPO_ROOT / "baseline" / "interop.lock"
+            print(json.dumps(delta(registry, args.delta, lock), indent=2))
+            return 0
         return _providers(registry, args.json, args.hello)
     except InteropError as exc:
         print(f"sp-interop: {exc}", file=sys.stderr)
