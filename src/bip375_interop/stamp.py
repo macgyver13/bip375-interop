@@ -19,9 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Mapping, NamedTuple
 
@@ -53,30 +51,64 @@ def stamp_path(artifact: Path) -> Path:
 def snapshot(repo: Path, scope: tuple[str, ...] = ()) -> dict[str, str] | None:
     """Path -> "<mode> <blob id>" for the tracked files under ``scope``; None if git cannot say.
 
-    The working tree is hashed through a temporary copy of the real index, so the
-    checkout's own index is never touched. A submodule's entry is its checked-out commit.
+    Blob ids are hashed from the working tree contents, never taken from git's stat cache,
+    so an edit that keeps the size and mtime is still seen. A file deleted from the working
+    tree is absent. A submodule's entry is its checked-out commit.
     """
 
     try:
-        real = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
-        pathspec = list(scope) or ["."]
-        with tempfile.TemporaryDirectory() as tmp:
-            index = Path(tmp, "index")
-            if real.is_file():
-                shutil.copyfile(real, index)
-            env = {**os.environ, "GIT_INDEX_FILE": str(index)}
-            _git(repo, "add", "-u", "--", *pathspec, env=env)
-            listing = _git(repo, "ls-files", "-s", "-z", "--", *pathspec, env=env)
+        listing = _git(repo, "ls-files", "-s", "-z", "--", *(list(scope) or ["."]))
+        entries = []
+        for entry in listing.split("\0"):
+            if not entry:
+                continue
+            meta, path = entry.split("\t", 1)
+            mode, oid, _stage = meta.split()
+            if os.path.lexists(repo / path):
+                entries.append((mode, oid, path))
+        blobs = [path for mode, _oid, path in entries
+                 if mode != SUBMODULE_MODE and not os.path.islink(repo / path)]
+        hashed = dict(zip(blobs, _hash_files(repo, blobs)))
+        files = {}
+        for mode, oid, path in entries:
+            if mode == SUBMODULE_MODE:
+                oid = _checked_out_commit(repo / path, oid)
+            elif os.path.islink(repo / path):
+                oid = _hash_link(repo, path)
+            else:
+                oid = hashed[path]
+            files[path] = f"{mode} {oid}"
     except (OSError, subprocess.CalledProcessError):
         return None
-    files = {}
-    for entry in listing.split("\0"):
-        if not entry:
-            continue
-        meta, path = entry.split("\t", 1)
-        mode, oid, _stage = meta.split()
-        files[path] = f"{mode} {oid}"
     return files
+
+
+def _hash_files(repo: Path, paths: list[str]) -> list[str]:
+    """Blob ids of the regular files at ``paths``, hashed as ``git add`` would (filters included)."""
+
+    if not paths:
+        return []
+    done = subprocess.run(["git", "-C", str(repo), "hash-object", "--stdin-paths"],
+                          input="\n".join(paths) + "\n", capture_output=True, text=True,
+                          check=True, timeout=600)
+    return done.stdout.split()
+
+
+def _hash_link(repo: Path, path: str) -> str:
+    """Blob id of a symlink: its target text, not the file it points to."""
+
+    done = subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "blob", "--no-filters", "--stdin"],
+                          input=os.fsencode(os.readlink(repo / path)), capture_output=True,
+                          check=True, timeout=600)
+    return done.stdout.decode().strip()
+
+
+def _checked_out_commit(sub: Path, index_oid: str) -> str:
+    """The commit a submodule has checked out, or its recorded commit if it is not checked out."""
+
+    if not (sub / ".git").exists():
+        return index_oid
+    return _git(sub, "rev-parse", "HEAD").strip()
 
 
 def record(artifact: Path, sources: Mapping[str, Source], revisions: Mapping[str, str] | None = None) -> Path:

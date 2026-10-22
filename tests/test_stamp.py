@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -64,6 +65,20 @@ def test_dirty_build_then_commit_of_the_same_content_is_fresh(tmp_path, out):
     artifact = _built(out, repo)
     _commit(repo, "lib.rs", "two")
     assert judge(artifact, "spdk", {"crate": Source(repo)}) == (False, None)
+
+
+def test_same_size_rewrite_in_the_indexed_second_is_stamped_by_content(tmp_path, out):
+    repo = _repo(tmp_path / "repo", {"lib.rs": "x"})
+    lib = repo / "lib.rs"
+    lib.write_text("one")
+    os.utime(lib, (1_700_000_000, 1_700_000_000))
+    _git(repo, "add", "lib.rs")
+    lib.write_text("two")
+    os.utime(lib, (1_700_000_000, 1_700_000_000))
+    artifact = _built(out, repo)
+    blob = subprocess.run(["git", "-C", str(repo), "hash-object", "lib.rs"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    assert json.loads(stamp_path(artifact).read_text())["crate"]["files"] == {"lib.rs": f"100644 {blob}"}
 
 
 def test_commit_then_build_is_fresh(tmp_path, out):
