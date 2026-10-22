@@ -9,6 +9,7 @@ use url::Url;
 
 mod v2;
 mod v2_cases;
+mod v2_delta;
 mod v2_history;
 mod v2_overview;
 mod v2_providers;
@@ -970,7 +971,10 @@ impl eframe::App for App {
             ui.label(if self.v2_view { "Browse v2 case runs and run a case file." } else if self.coordinator_view { "Choose a coordinator case and verify its full PSBT roundtrip." } else { "Choose what changed, review coverage, and see why a case needs attention." });
             ui.separator();
             if self.v2_view {
-                v2::show(ui, &mut self.v2, &self.root);
+                if v2::show(ui, &mut self.v2, &self.root) {
+                    self.v2_view = false;
+                    self.select_profile(LIVE_PROFILE);
+                }
                 return;
             }
             ui.add_enabled_ui(self.running.is_none(), |ui| {

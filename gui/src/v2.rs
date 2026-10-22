@@ -4,6 +4,7 @@
 
 use crate::v2_history;
 use crate::v2_overview;
+use crate::v2_delta;
 use crate::v2_providers::{self, Provider};
 use crate::v2_report::{self, Case, Hop, Outcomes, Report, Run};
 use crate::v2_rules;
@@ -65,6 +66,11 @@ pub struct State {
     /// Set when a click selects a case. The next frame scrolls the case detail into view.
     scroll_to_detail: bool,
     providers: Option<Result<Vec<Provider>, String>>,
+    /// The provider whose Source cell was clicked, and its delta panel's state.
+    delta_provider: Option<String>,
+    /// Index into the comparison baselines the delta panel compares with.
+    delta_baseline: usize,
+    delta: Option<Result<v2_delta::Delta, String>>,
     published: String,
     mode: Mode,
     case_path: String,
@@ -96,6 +102,8 @@ enum Purpose {
     Preview(String),
     /// `providers --json`.
     Providers,
+    /// `providers --delta` for the provider in the delta panel.
+    Delta,
     /// `replay` of one case. Its new report opens in Runs.
     Replay,
     /// `promote` of one case into cases/pinned.
@@ -137,7 +145,8 @@ struct Picks {
     open_cause: Option<String>,
 }
 
-pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
+/// Returns true when the Providers delta panel asks for the Regression checks view.
+pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) -> bool {
     state.receive(root);
     if !state.loaded {
         state.reload(root);
@@ -166,9 +175,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
     }
     status(ui, state);
     ui.separator();
+    let mut open_regression = false;
     match state.tab {
         Tab::Providers => {
-            egui::ScrollArea::vertical().show(ui, |ui| providers_screen(ui, state));
+            egui::ScrollArea::vertical().show(ui, |ui| open_regression = providers_screen(ui, state, root));
         }
         Tab::NewRun => {
             egui::ScrollArea::vertical().show(ui, |ui| new_run_screen(ui, state, root));
@@ -263,6 +273,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) {
             state.apply(picks, root);
         }
     }
+    open_regression
 }
 
 impl State {
@@ -372,6 +383,25 @@ impl State {
         self.spawn(root, Purpose::Providers, providers_arguments(), "Reading the provider registry");
     }
 
+    /// Opens the delta panel for a provider and reads its delta against the chosen baseline.
+    fn open_delta(&mut self, root: &Path, provider: String) {
+        self.delta_provider = Some(provider);
+        self.run_delta(root);
+    }
+
+    fn run_delta(&mut self, root: &Path) {
+        let Some(provider) = self.delta_provider.clone() else {
+            return;
+        };
+        let lock = crate::COMPARISON_BASELINES[self.delta_baseline].1;
+        self.delta = None;
+        self.spawn(root, Purpose::Delta, delta_arguments(&provider, lock), &format!("Comparing {provider}"));
+    }
+
+    fn delta_loading(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.purpose == Purpose::Delta)
+    }
+
     /// Starts the run for the mode on screen.
     fn start(&mut self, root: &Path) {
         let (args, label) = match self.mode {
@@ -456,6 +486,7 @@ impl State {
                     Purpose::Run => self.finish(root, job.started, code, &stdout, &stderr),
                     Purpose::Preview(project) => self.finish_preview(project, code, &stdout, &stderr),
                     Purpose::Providers => self.finish_providers(code, &stdout, &stderr),
+                    Purpose::Delta => self.finish_delta(code, &stdout, &stderr),
                     Purpose::Replay => self.finish_replay(root, code, &stdout, &stderr),
                     Purpose::Promote => self.finish_promote(code, &stdout, &stderr),
                 }
@@ -554,6 +585,14 @@ impl State {
             Err(error_detail(code, stderr))
         });
     }
+
+    fn finish_delta(&mut self, code: i32, stdout: &str, stderr: &str) {
+        self.delta = Some(if code == 0 {
+            v2_delta::parse(stdout)
+        } else {
+            Err(error_detail(code, stderr))
+        });
+    }
 }
 
 /// The first line of a failed command's stderr, or the exit code when it printed nothing.
@@ -582,7 +621,7 @@ fn status(ui: &mut egui::Ui, state: &State) {
     }
 }
 
-fn providers_screen(ui: &mut egui::Ui, state: &mut State) {
+fn providers_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) -> bool {
     ui.horizontal(|ui| {
         ui.strong("Onboarding ladder");
         if ui.add_enabled(state.job.is_none(), egui::Button::new("Refresh")).clicked() {
@@ -601,6 +640,7 @@ fn providers_screen(ui: &mut egui::Ui, state: &mut State) {
     });
     ui.separator();
     ui.strong("Providers");
+    let mut clicked = None;
     match &state.providers {
         None => {
             ui.label("The provider registry has not been read yet.");
@@ -612,8 +652,21 @@ fn providers_screen(ui: &mut egui::Ui, state: &mut State) {
         Some(Ok(providers)) if providers.is_empty() => {
             ui.label("The registry lists no providers.");
         }
-        Some(Ok(providers)) => v2_providers::provider_table(ui, providers),
+        Some(Ok(providers)) => clicked = v2_providers::provider_table(ui, providers),
     }
+    // A Source click is ignored while another job runs, since a job replaces the one before it.
+    if let Some(provider) = clicked.filter(|_| state.job.is_none()) {
+        state.open_delta(root, provider);
+    }
+    let Some(provider) = state.delta_provider.clone() else {
+        return false;
+    };
+    let loading = state.delta_loading();
+    let actions = v2_delta::show(ui, &provider, state.delta.as_ref(), &mut state.delta_baseline, loading);
+    if actions.baseline_changed {
+        state.run_delta(root);
+    }
+    actions.open_regression
 }
 
 fn new_run_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) {
@@ -1410,6 +1463,13 @@ fn providers_arguments() -> Vec<String> {
     strings(["-m", "sp_interop.cli", "providers", "--json", "--hello"])
 }
 
+/// The delta of one provider's checkout against a baseline lock, relative to the repo root.
+fn delta_arguments(provider: &str, lock: &str) -> Vec<String> {
+    let mut args = strings(["-m", "sp_interop.cli", "providers", "--delta"]);
+    args.extend([provider.to_owned(), "--baseline-lock".to_owned(), lock.to_owned(), "--json".to_owned()]);
+    args
+}
+
 fn vectors_arguments() -> Vec<String> {
     // The vectors command has no --progress-json flag; its report opens when it finishes.
     strings(["-m", "sp_interop.cli", "vectors"])
@@ -1910,6 +1970,44 @@ mod tests {
         assert_eq!(first_failing_hop(&case(vec![hop(1, "accept"), hop(2, "accept"), errored])), Some(2));
         assert_eq!(first_failing_hop(&case(vec![hop(1, "accept"), hop(2, "accept")])), Some(0));
         assert_eq!(first_failing_hop(&case(Vec::new())), None);
+    }
+
+    #[test]
+    fn delta_arguments_follow_the_documented_cli() {
+        assert_eq!(
+            delta_arguments("spdk", "baseline/interop.lock"),
+            ["-m", "sp_interop.cli", "providers", "--delta", "spdk", "--baseline-lock", "baseline/interop.lock", "--json"]
+        );
+    }
+
+    #[test]
+    fn delta_job_keeps_the_delta_or_the_failure() {
+        let mut state = State { loaded: true, tab: Tab::Providers, providers: Some(v2_providers::parse(PROVIDERS)), ..Default::default() };
+        state.delta_provider = Some("spdk".into());
+        state.finish_delta(0, include_str!("../tests/fixtures/delta-sample.json"), "");
+        assert!(matches!(&state.delta, Some(Ok(delta)) if delta.id == "spdk"));
+        state.finish_delta(2, "", "sp-interop: unknown provider 'nope'\n");
+        assert!(matches!(&state.delta, Some(Err(error)) if error == "unknown provider 'nope'"));
+    }
+
+    #[test]
+    fn delta_panel_renders_below_the_table_at_both_widths() {
+        let mut state = State {
+            loaded: true,
+            tab: Tab::Providers,
+            providers: Some(v2_providers::parse(PROVIDERS)),
+            delta_provider: Some("spdk".into()),
+            delta: Some(v2_delta::parse(include_str!("../tests/fixtures/delta-sample.json"))),
+            ..Default::default()
+        };
+        for width in [640.0, 1280.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in ["spdk", "Compare with", "Uncommitted files (3)", "Changed since the build (2)",
+                "Against baseline", "Open in Regression checks", "Cargo.toml", "+4 -1", "binary"] {
+                assert!(texts.iter().any(|text| text.contains(expected)), "missing {expected:?} at {width}");
+            }
+            assert!(right_edge <= width, "delta panel overflows {width}: {right_edge}");
+        }
     }
 
     #[test]

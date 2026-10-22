@@ -1,7 +1,7 @@
 //! The Providers screen: the registry from `sp_interop.cli providers --json`, the
 //! onboarding ladder, and one row per provider with its role chips.
 
-use crate::v2::copyable;
+use crate::v2::copy_menu;
 use eframe::egui::{self, RichText};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -96,13 +96,18 @@ pub fn ladder_strip(ui: &mut egui::Ui, ladder: &Ladder) {
     });
 }
 
-pub fn provider_table(ui: &mut egui::Ui, providers: &[Provider]) {
+/// The table, and the id of the provider whose Source cell was clicked this frame.
+pub fn provider_table(ui: &mut egui::Ui, providers: &[Provider]) -> Option<String> {
+    let mut opened = None;
     // The scroll area handles windows narrower than the table.
-    egui::ScrollArea::horizontal().id_salt("v2-providers-scroll").show(ui, |ui| provider_grid(ui, providers));
+    egui::ScrollArea::horizontal()
+        .id_salt("v2-providers-scroll")
+        .show(ui, |ui| provider_grid(ui, providers, &mut opened));
+    opened
 }
 
 /// One narrow column per role keeps every cell on one line.
-fn provider_grid(ui: &mut egui::Ui, providers: &[Provider]) -> egui::Response {
+fn provider_grid(ui: &mut egui::Ui, providers: &[Provider], opened: &mut Option<String>) -> egui::Response {
     egui::Grid::new("v2-providers").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
         for header in ["Provider", "Kind", "Kit", "State", "Source"] {
             ui.strong(header);
@@ -126,7 +131,7 @@ fn provider_grid(ui: &mut egui::Ui, providers: &[Provider]) -> egui::Response {
                     (false, None) => "not installed".to_owned(),
                 });
             });
-            source_cell(ui, &provider.source);
+            source_cell(ui, provider, opened);
             for role in ROLES {
                 let claimed = provider.roles.iter().any(|claimed| claimed == role);
                 role_mark(ui, claimed)
@@ -138,35 +143,45 @@ fn provider_grid(ui: &mut egui::Ui, providers: &[Provider]) -> egui::Response {
 }
 
 /// The Source column: the checkout's path, what runs (or its short revision), and warnings.
-/// Hover and Copy both give the full source details.
-fn source_cell(ui: &mut egui::Ui, source: &Source) {
+/// Clicking any line opens the provider's delta panel. Hover and Copy both give the full source details.
+fn source_cell(ui: &mut egui::Ui, provider: &Provider, opened: &mut Option<String>) {
+    let source = &provider.source;
     let details = source_details(source);
     let warn = ui.visuals().warn_fg_color;
     let home = std::env::var("HOME").ok();
+    let mut clicked = false;
     ui.vertical(|ui| {
         ui.set_max_width(260.0);
         let path = match &source.path {
             Some(path) => short_path(path, home.as_deref()),
             None => "no checkout".to_owned(),
         };
-        copyable(ui, RichText::new(path), &details).on_hover_text(details.as_str());
+        clicked |= source_line(ui, RichText::new(path), &details).clicked();
         let runs = match (&source.runs, &source.revision) {
             (Some(runs), _) => Some(format!("runs {runs}")),
             (None, Some(revision)) => Some(revision.chars().take(8).collect()),
             (None, None) => None,
         };
         if let Some(runs) = runs {
-            copyable(ui, RichText::new(runs).small().weak(), &details).on_hover_text(details.as_str());
+            clicked |= source_line(ui, RichText::new(runs).small().weak(), &details).clicked();
         }
         if source.dirty == Some(true) {
-            copyable(ui, RichText::new("uncommitted changes").color(warn), &details)
-                .on_hover_text(details.as_str());
+            clicked |= source_line(ui, RichText::new("uncommitted changes").color(warn), &details).clicked();
         }
         if source.stale == Some(true) {
-            copyable(ui, RichText::new("stale: rebuild").color(warn), &details)
-                .on_hover_text(details.as_str());
+            clicked |= source_line(ui, RichText::new("stale: rebuild").color(warn), &details).clicked();
         }
     });
+    if clicked {
+        *opened = Some(provider.id.clone());
+    }
+}
+
+/// One line of the Source cell: clickable, with the full details on hover and in its Copy menu.
+fn source_line(ui: &mut egui::Ui, text: RichText, details: &str) -> egui::Response {
+    let response = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+    copy_menu(&response, details);
+    response.on_hover_text(details).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A path with the home directory written as `~`.
@@ -303,7 +318,7 @@ mod tests {
         let mut right_edge = 0.0;
         let mut output = context.run_ui(input, |root_ui| {
             egui::CentralPanel::default().show(root_ui, |ui| {
-                right_edge = provider_grid(ui, &providers).rect.right();
+                right_edge = provider_grid(ui, &providers, &mut None).rect.right();
             });
         });
         output.textures_delta.clear();
