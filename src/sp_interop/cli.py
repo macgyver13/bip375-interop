@@ -29,6 +29,7 @@ from .hops import TX_VERIFY, judge_ids, run_case
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
 from .pool import Pool
 from .prevouts import backend_for
+from .source import source_of
 from .report import build_report, validate_report, write_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -125,8 +126,11 @@ def _providers(registry: Registry, as_json: bool, hello: bool) -> int:
     summary = {}
     for provider_id, entry in registry.providers.items():
         summary[provider_id] = _provider_summary(entry)
-        if hello and entry.installed:
-            summary[provider_id]["hello"] = _hello(registry, entry)
+        hello_result = _hello(registry, entry) if hello and entry.installed else None
+        if hello_result is not None:
+            summary[provider_id]["hello"] = hello_result
+        implementation = hello_result.get("implementation") if hello_result else None
+        summary[provider_id]["source"] = source_of(registry, entry, implementation)
     if as_json:
         print(json.dumps({"providers": summary}, indent=2))
         return 0
