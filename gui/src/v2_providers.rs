@@ -34,6 +34,7 @@ pub struct Source {
     pub path: Option<String>,
     pub revision: Option<String>,
     pub dirty: Option<bool>,
+    pub jj_working_copy: Option<String>,
     pub runs: Option<String>,
     pub runs_revision: Option<String>,
     pub stale: Option<bool>,
@@ -192,6 +193,9 @@ pub fn source_details(source: &Source) -> String {
     if let Some(dirty) = source.dirty {
         lines.push(format!("uncommitted changes: {}", if dirty { "yes" } else { "no" }));
     }
+    if let Some(working_copy) = &source.jj_working_copy {
+        lines.push(format!("jj working copy: {working_copy}"));
+    }
     if let Some(runs) = &source.runs {
         lines.push(format!("runs: {runs}"));
     }
@@ -267,6 +271,13 @@ mod tests {
         assert_eq!(short_path("/Users/macgyver", Some("/Users/macgyver")), "~");
         assert_eq!(short_path("/Users/macgyverx/src", Some("/Users/macgyver")), "/Users/macgyverx/src");
         assert_eq!(short_path("/opt/src", None), "/opt/src");
+    }
+
+    #[test]
+    fn source_details_names_the_jj_working_copy_only_when_it_is_reported() {
+        let source = Source { jj_working_copy: Some("f".repeat(40)), ..Default::default() };
+        assert_eq!(source_details(&source), format!("jj working copy: {}", "f".repeat(40)));
+        assert_eq!(source_details(&Source::default()), "");
     }
 
     #[test]

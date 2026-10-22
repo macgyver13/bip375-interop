@@ -38,7 +38,7 @@
       "reason": null,
       "roles": ["finalize", "extract", "receive"],
       "features": [],
-      "source": {"path": "/Users/macgyver/src/spdk", "revision": "9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c", "dirty": false, "runs": "spdk@local:v0.3.1 rust-psbt@5f6e7d8c", "runs_revision": "9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c", "stale": true, "stale_reason": "spdk-cli was built before the latest change in ~/src/spdk; rebuild it"}
+      "source": {"path": "/Users/macgyver/src/spdk", "revision": "9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c", "dirty": false, "runs": "spdk@local:v0.3.1 rust-psbt@5f6e7d8c", "runs_revision": "9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c", "stale": true, "stale_reason": "spdk-cli/Cargo.lock changed in commit 6cd34a8 after spdk-cli was built; rebuild it"}
     }
   }
 }
