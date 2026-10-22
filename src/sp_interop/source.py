@@ -1,0 +1,139 @@
+"""The ``source`` object of ``providers --json``: where a provider's code comes from.
+
+``path``, ``revision`` and ``dirty`` describe the checkout the provider is built from.
+``revision`` is git HEAD, and ``jj_working_copy`` is the jj working-copy commit when it
+differs from HEAD (jj-colocated checkouts). ``runs`` and ``runs_revision`` are what the
+provider's hello reports, and are filled only when the caller ran hello.
+
+``stale`` compares content, not times: each harness build writes a stamp beside its artifact
+(see bip375_interop.stamp), and the artifact is stale when its sources no longer match the
+stamp. Without a stamp the artifact is untracked and ``stale`` is null. Libraries that run
+straight from their checkout are never stale.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from bip375_interop.checkouts import KNOWN_BYPRODUCTS, inspect_checkout
+from bip375_interop.errors import CheckoutError
+from bip375_interop.models import Checkout
+from bip375_interop.stamp import Source, judge
+
+from .manifest import ProviderEntry, Registry, rust_target
+from .providers.spdk import built_revisions
+
+REPO = Path(__file__).resolve().parents[2]
+# Libraries that import straight from their checkout: nothing is built, so nothing can lag.
+FROM_SOURCE = frozenset({"btclib", "embit", "seedsigner", "bip375-reference"})
+
+
+def source_of(registry: Registry, entry: ProviderEntry, implementation: dict | None) -> dict:
+    """The provider's source object; ``implementation`` is hello's, or None when hello did not run."""
+
+    name = entry.manifest.checkout
+    checkout = registry.config.checkouts.get(name) if name is not None else None
+    path = revision = dirty = working_copy = None
+    if checkout is not None:
+        path = str(checkout.path)
+        revision, dirty, working_copy = _state(checkout)
+    stale, reason = _staleness(entry, checkout)
+    implementation = implementation or {}
+    return {
+        "path": path,
+        "revision": revision,
+        "dirty": dirty,
+        "jj_working_copy": working_copy,
+        "runs": implementation.get("version"),
+        "runs_revision": implementation.get("sourceRevision"),
+        "stale": stale,
+        "stale_reason": reason,
+    }
+
+
+def _state(checkout: Checkout) -> tuple[str | None, bool | None, str | None]:
+    """Git HEAD, whether the checkout has uncommitted changes, and the jj working copy if it differs."""
+
+    if not (checkout.path / ".jj").is_dir():
+        try:
+            state = inspect_checkout(checkout, allow_dirty=True)
+        except CheckoutError:
+            return None, None, None
+        return state.revision, state.dirty, None
+    head = _git_text(checkout.path, "rev-parse", "HEAD")
+    try:
+        working_copy = inspect_checkout(checkout, allow_dirty=True).revision
+    except CheckoutError:
+        working_copy = None
+    changed = _uncommitted(checkout.path, KNOWN_BYPRODUCTS.get(checkout.name, ()), ())
+    dirty = None if changed is None else bool(changed)
+    differs = working_copy is not None and working_copy != head
+    return head, dirty, working_copy if differs else None
+
+
+def _staleness(entry: ProviderEntry, checkout: Checkout | None) -> tuple[bool | None, str | None]:
+    """Whether the provider's artifacts were built from what their sources contain now.
+
+    spdk runs spdk-cli and spdk-coordinator. A pinned build is judged by each crate in this
+    repo; a local development build (which the lock records as "local") also by the whole spdk
+    checkout. tx-verify is judged by its crate. The device emulators are judged by their checkout.
+    """
+
+    if not entry.installed:
+        return None, None
+    provider_id = entry.manifest.id
+    if provider_id in FROM_SOURCE:
+        return False, None
+    if provider_id == "spdk":
+        local = built_revisions().get("spdk") == "local"
+        if local and checkout is None:
+            return None, None
+        extra = {"checkout": Source(checkout.path, (), " in the spdk checkout",
+                                    " (spdk is a local development build)")} if local else {}
+        verdicts = [
+            judge(rust_target() / "release" / crate, "spdk", {"crate": Source(REPO, (crate,)), **extra})
+            for crate in ("spdk-cli", "spdk-coordinator")
+        ]
+        return _combine(verdicts)
+    if provider_id == "tx-verify":
+        return judge(rust_target() / "release" / "tx-verify", "spdk",
+                     {"crate": Source(REPO, ("tx-verify",))})
+    if checkout is None:
+        return None, None
+    if provider_id == "coldcard":
+        return judge(checkout.path / "unix" / "coldcard-mpy", "coldcard", {"checkout": Source(checkout.path)})
+    if provider_id == "jade":
+        return judge(checkout.path / "build" / "flash_image.bin", "jade", {"checkout": Source(checkout.path)})
+    return None, None
+
+
+def _combine(verdicts: list[tuple[bool | None, str | None]]) -> tuple[bool | None, str | None]:
+    """Stale if any artifact is stale, unknown if any is unknown, fresh only if all are."""
+
+    for stale, reason in verdicts:
+        if stale:
+            return stale, reason
+    for stale, reason in verdicts:
+        if stale is None:
+            return stale, reason
+    return False, None
+
+
+def _uncommitted(repo: Path, excluded: tuple[str, ...], scope: tuple[str, ...]) -> list[str] | None:
+    """Tracked files that differ from HEAD, minus build byproducts; None when git cannot say."""
+
+    paths = ["--", *scope] if scope else []
+    listing = _git_text(repo, "diff", "--name-only", "-z", "HEAD", *paths)
+    if listing is None:
+        return None
+    return [name for name in listing.split("\0") if name and name not in excluded]
+
+
+def _git_text(path: Path, *args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
+                              check=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip()

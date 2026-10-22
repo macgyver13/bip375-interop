@@ -13,8 +13,10 @@ from .adapters import (
     SpdkCoordinatorAdapter, SparrowCoordinatorAdapter,
 )
 from .adapters.base import CommandPlan, Runner, execute_plan
+from .adapters.spdk import spdk_cli_binary, spdk_coordinator_binary
 from .errors import InteropError
 from .models import HarnessConfig
+from .stamp import Source, record, spdk_locked_revisions
 
 # The binaries scripts/musig2-regtest.sh runs (see SP_DEMO_BIN).
 SP_DEMO_BINS = ("build_round1", "finalize", "broadcast_final", "verify_onchain")
@@ -67,6 +69,41 @@ def plan_builds(config: HarnessConfig, only: Iterable[str] = ()) -> list[tuple[s
     return [(name, _PLANS[name](config.checkouts[name].path)) for name in names if name in _PLANS]
 
 
+_REPO = Path(__file__).resolve().parents[2]
+
+
+def _tx_verify_binary() -> Path:
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    return (Path(target_dir) if target_dir else _TX_VERIFY_DIR / "target") / "release/tx-verify"
+
+
+def _record_stamps(name: str, config: HarnessConfig) -> None:
+    """Stamp each artifact this checkout's build just produced (see stamp.py)."""
+
+    if name == "spdk":
+        # A local development build patches spdk in, so both crates depend on the checkout.
+        revisions = spdk_locked_revisions(_REPO / "spdk-cli" / "Cargo.lock")
+        local = revisions.get("spdk") == "local"
+        for crate, binary in (("spdk-cli", spdk_cli_binary()),
+                              ("spdk-coordinator", spdk_coordinator_binary())):
+            sources = {"crate": Source(_REPO, (crate,))}
+            if local:
+                sources["checkout"] = _spdk_checkout(config)
+            record(binary, sources, revisions)
+        record(_tx_verify_binary(), {"crate": Source(_REPO, ("tx-verify",))})
+    elif name == "coldcard":
+        path = config.checkouts[name].path
+        record(path / "unix" / "coldcard-mpy", {"checkout": Source(path)})
+    elif name == "jade":
+        path = config.checkouts[name].path
+        record(path / "build" / "flash_image.bin", {"checkout": Source(path)})
+
+
+def _spdk_checkout(config: HarnessConfig) -> Source:
+    return Source(config.checkouts["spdk"].path, (), " in the spdk checkout",
+                  " (spdk is a local development build)")
+
+
 def build(config: HarnessConfig, only: Iterable[str] = (), runner: Runner = subprocess.run) -> list[str]:
     """Run every step in order; stop at the first failure with its output."""
 
@@ -79,4 +116,5 @@ def build(config: HarnessConfig, only: Iterable[str] = (), runner: Runner = subp
                 tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-20:])
                 raise BuildError(f"{name}: {plan.name} failed ({result.returncode}):\n{tail}")
             steps.append(plan.name)
+        _record_stamps(name, config)
     return steps

@@ -38,6 +38,9 @@ def test_providers_json_with_hello(tmp_path, monkeypatch, capsys):
     fake = data["fake"]
     assert fake["installed"] and fake["kit"]
     assert fake["hello"]["status"] == "ok"
+    assert set(fake["source"]) == {"path", "revision", "dirty", "jj_working_copy", "runs", "runs_revision", "stale", "stale_reason"}
+    assert fake["source"]["path"] is None and fake["source"]["runs"] == "1"
+    assert data["gone"]["source"]["path"] is None and data["gone"]["source"]["stale"] is None
     assert fake["hello"]["implementation"] == {"name": "fake", "version": "1"}
     assert fake["hello"]["missing_roles"] == ["receive"]
 

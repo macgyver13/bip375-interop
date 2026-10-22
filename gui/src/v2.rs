@@ -1407,7 +1407,7 @@ fn strings<const N: usize>(items: [&str; N]) -> Vec<String> {
 }
 
 fn providers_arguments() -> Vec<String> {
-    strings(["-m", "sp_interop.cli", "providers", "--json"])
+    strings(["-m", "sp_interop.cli", "providers", "--json", "--hello"])
 }
 
 fn vectors_arguments() -> Vec<String> {
@@ -1624,7 +1624,7 @@ mod tests {
     #[test]
     fn vectors_gate_and_providers_arguments_follow_the_documented_cli() {
         assert_eq!(vectors_arguments(), ["-m", "sp_interop.cli", "vectors"]);
-        assert_eq!(providers_arguments(), ["-m", "sp_interop.cli", "providers", "--json"]);
+        assert_eq!(providers_arguments(), ["-m", "sp_interop.cli", "providers", "--json", "--hello"]);
         assert_eq!(
             gate_arguments("btclib", "10m", Prevouts::Offline, false),
             ["-m", "sp_interop.cli", "gate", "--project", "btclib", "--budget", "10m", "--progress-json"]
@@ -1916,7 +1916,8 @@ mod tests {
     fn providers_and_new_run_render_their_controls() {
         let mut state = State { loaded: true, tab: Tab::Providers, providers: Some(v2_providers::parse(PROVIDERS)), ..Default::default() };
         let (texts, right_edge) = render(&mut state, 640.0);
-        for expected in ["Level 0", "Conformance", "Level 3", "not installed: checkout coldcard is not present", "btclib"] {
+        for expected in ["Level 0", "Conformance", "Level 3", "not installed: checkout coldcard is not present", "btclib",
+            "Source", "uncommitted changes", "stale: rebuild", "runs spdk@local:v0.3.1 rust-psbt@5f6e7d8c"] {
             assert!(texts.iter().any(|text| text == expected), "missing {expected:?}");
         }
         assert!(right_edge <= 640.0, "Providers overflows: {right_edge}");

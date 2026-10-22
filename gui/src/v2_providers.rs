@@ -1,6 +1,7 @@
 //! The Providers screen: the registry from `sp_interop.cli providers --json`, the
 //! onboarding ladder, and one row per provider with its role chips.
 
+use crate::v2::copyable;
 use eframe::egui::{self, RichText};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -22,6 +23,22 @@ pub struct Provider {
     pub installed: bool,
     pub reason: Option<String>,
     pub roles: Vec<String>,
+    pub source: Source,
+}
+
+/// The `source` object of `providers --json`: the checkout a provider is built from, what
+/// its hello reports it runs (only with `--hello`), and whether its artifact is stale.
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Source {
+    pub path: Option<String>,
+    pub revision: Option<String>,
+    pub dirty: Option<bool>,
+    pub jj_working_copy: Option<String>,
+    pub runs: Option<String>,
+    pub runs_revision: Option<String>,
+    pub stale: Option<bool>,
+    pub stale_reason: Option<String>,
 }
 
 pub fn parse(text: &str) -> Result<Vec<Provider>, String> {
@@ -80,41 +97,115 @@ pub fn ladder_strip(ui: &mut egui::Ui, ladder: &Ladder) {
 }
 
 pub fn provider_table(ui: &mut egui::Ui, providers: &[Provider]) {
-    // One narrow column per role keeps every cell on one line; the scroll area
-    // handles windows narrower than the table.
-    egui::ScrollArea::horizontal().id_salt("v2-providers-scroll").show(ui, |ui| {
-        egui::Grid::new("v2-providers").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-            for header in ["Provider", "Kind", "Kit", "State"] {
-                ui.strong(header);
-            }
+    // The scroll area handles windows narrower than the table.
+    egui::ScrollArea::horizontal().id_salt("v2-providers-scroll").show(ui, |ui| provider_grid(ui, providers));
+}
+
+/// One narrow column per role keeps every cell on one line.
+fn provider_grid(ui: &mut egui::Ui, providers: &[Provider]) -> egui::Response {
+    egui::Grid::new("v2-providers").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+        for header in ["Provider", "Kind", "Kit", "State", "Source"] {
+            ui.strong(header);
+        }
+        for role in ROLES {
+            ui.strong(role);
+        }
+        ui.end_row();
+        for provider in providers {
+            ui.vertical(|ui| {
+                one_line(ui, RichText::new(provider.id.as_str()));
+                one_line(ui, RichText::new(provider.name.as_str()).small().weak());
+            });
+            one_line(ui, RichText::new(provider.kind.as_str()));
+            one_line(ui, RichText::new(if provider.kit { "kit" } else { "" }));
+            ui.vertical(|ui| {
+                ui.set_max_width(260.0);
+                ui.label(match (provider.installed, &provider.reason) {
+                    (true, _) => "installed".to_owned(),
+                    (false, Some(reason)) => format!("not installed: {reason}"),
+                    (false, None) => "not installed".to_owned(),
+                });
+            });
+            source_cell(ui, &provider.source);
             for role in ROLES {
-                ui.strong(role);
+                let claimed = provider.roles.iter().any(|claimed| claimed == role);
+                role_mark(ui, claimed)
+                    .on_hover_text(if claimed { format!("claims {role}") } else { format!("does not claim {role}") });
             }
             ui.end_row();
-            for provider in providers {
-                ui.vertical(|ui| {
-                    one_line(ui, RichText::new(provider.id.as_str()));
-                    one_line(ui, RichText::new(provider.name.as_str()).small().weak());
-                });
-                one_line(ui, RichText::new(provider.kind.as_str()));
-                one_line(ui, RichText::new(if provider.kit { "kit" } else { "" }));
-                ui.vertical(|ui| {
-                    ui.set_max_width(260.0);
-                    ui.label(match (provider.installed, &provider.reason) {
-                        (true, _) => "installed".to_owned(),
-                        (false, Some(reason)) => format!("not installed: {reason}"),
-                        (false, None) => "not installed".to_owned(),
-                    });
-                });
-                for role in ROLES {
-                    let claimed = provider.roles.iter().any(|claimed| claimed == role);
-                    role_mark(ui, claimed)
-                        .on_hover_text(if claimed { format!("claims {role}") } else { format!("does not claim {role}") });
-                }
-                ui.end_row();
-            }
-        });
+        }
+    }).response
+}
+
+/// The Source column: the checkout's path, what runs (or its short revision), and warnings.
+/// Hover and Copy both give the full source details.
+fn source_cell(ui: &mut egui::Ui, source: &Source) {
+    let details = source_details(source);
+    let warn = ui.visuals().warn_fg_color;
+    let home = std::env::var("HOME").ok();
+    ui.vertical(|ui| {
+        ui.set_max_width(260.0);
+        let path = match &source.path {
+            Some(path) => short_path(path, home.as_deref()),
+            None => "no checkout".to_owned(),
+        };
+        copyable(ui, RichText::new(path), &details).on_hover_text(details.as_str());
+        let runs = match (&source.runs, &source.revision) {
+            (Some(runs), _) => Some(format!("runs {runs}")),
+            (None, Some(revision)) => Some(revision.chars().take(8).collect()),
+            (None, None) => None,
+        };
+        if let Some(runs) = runs {
+            copyable(ui, RichText::new(runs).small().weak(), &details).on_hover_text(details.as_str());
+        }
+        if source.dirty == Some(true) {
+            copyable(ui, RichText::new("uncommitted changes").color(warn), &details)
+                .on_hover_text(details.as_str());
+        }
+        if source.stale == Some(true) {
+            copyable(ui, RichText::new("stale: rebuild").color(warn), &details)
+                .on_hover_text(details.as_str());
+        }
     });
+}
+
+/// A path with the home directory written as `~`.
+pub fn short_path(path: &str, home: Option<&str>) -> String {
+    match home.filter(|home| !home.is_empty()) {
+        Some(home) if path == home => "~".to_owned(),
+        Some(home) => match path.strip_prefix(home).and_then(|rest| rest.strip_prefix('/')) {
+            Some(rest) => format!("~/{rest}"),
+            None => path.to_owned(),
+        },
+        None => path.to_owned(),
+    }
+}
+
+/// Every known field of a source, one per line: the full text for hover and Copy.
+pub fn source_details(source: &Source) -> String {
+    let mut lines = Vec::new();
+    if let Some(path) = &source.path {
+        lines.push(format!("path: {path}"));
+    }
+    if let Some(revision) = &source.revision {
+        lines.push(format!("revision: {revision}"));
+    }
+    if let Some(dirty) = source.dirty {
+        lines.push(format!("uncommitted changes: {}", if dirty { "yes" } else { "no" }));
+    }
+    if let Some(working_copy) = &source.jj_working_copy {
+        lines.push(format!("jj working copy: {working_copy}"));
+    }
+    if let Some(runs) = &source.runs {
+        lines.push(format!("runs: {runs}"));
+    }
+    if let Some(runs_revision) = &source.runs_revision {
+        lines.push(format!("runs revision: {runs_revision}"));
+    }
+    if let Some(reason) = &source.stale_reason {
+        lines.push(reason.clone());
+    }
+    lines.join("\n")
 }
 
 /// A painted dot: filled for a claimed role, a faint small one otherwise. Painted rather
@@ -157,6 +248,66 @@ mod tests {
         assert_eq!(coldcard.roles, ["contribute", "resolve", "sign", "spend"]);
         assert!(providers[1].kit && providers[1].reason.is_none());
         assert_eq!(providers[3].kind, "library");
+        assert_eq!(providers[1].source.dirty, Some(true));
+        assert_eq!(providers[3].source.runs.as_deref(), Some("spdk@local:v0.3.1 rust-psbt@5f6e7d8c"));
+        assert_eq!(providers[3].source.stale, Some(true));
+        assert_eq!(providers[2].source.path, None);
+    }
+
+    #[test]
+    fn source_without_hello_or_a_checkout_parses_to_unknowns() {
+        let providers = parse(r#"{"providers": {"tool": {"name": "T", "kind": "validator", "installed": true,
+            "source": {"path": null, "stale": null}}}}"#).unwrap();
+        assert_eq!(providers[0].source.path, None);
+        assert_eq!(providers[0].source.revision, None);
+        assert_eq!(providers[0].source.runs, None);
+        let bare = parse(r#"{"providers": {"tool": {"name": "T", "kind": "validator"}}}"#).unwrap();
+        assert!(bare[0].source.path.is_none() && bare[0].source.stale.is_none());
+    }
+
+    #[test]
+    fn home_is_written_as_tilde_only_at_a_path_boundary() {
+        assert_eq!(short_path("/Users/macgyver/src/spdk", Some("/Users/macgyver")), "~/src/spdk");
+        assert_eq!(short_path("/Users/macgyver", Some("/Users/macgyver")), "~");
+        assert_eq!(short_path("/Users/macgyverx/src", Some("/Users/macgyver")), "/Users/macgyverx/src");
+        assert_eq!(short_path("/opt/src", None), "/opt/src");
+    }
+
+    #[test]
+    fn source_details_names_the_jj_working_copy_only_when_it_is_reported() {
+        let source = Source { jj_working_copy: Some("f".repeat(40)), ..Default::default() };
+        assert_eq!(source_details(&source), format!("jj working copy: {}", "f".repeat(40)));
+        assert_eq!(source_details(&Source::default()), "");
+    }
+
+    #[test]
+    fn source_details_lists_every_known_field_in_full() {
+        let providers = parse(LISTING).unwrap();
+        let details = source_details(&providers[3].source);
+        assert_eq!(details.lines().count(), 6);
+        assert!(details.contains("path: /Users/macgyver/src/spdk"));
+        assert!(details.contains("revision: 9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c"));
+        assert!(details.contains("runs revision: 9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c"));
+        assert!(details.ends_with("rebuild it"));
+        assert!(!source_details(&providers[2].source).contains("path"));
+    }
+
+    #[test]
+    fn provider_table_fits_a_1280_px_window_without_scrolling() {
+        let providers = parse(LISTING).unwrap();
+        let context = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(4000.0, 1100.0))),
+            ..Default::default()
+        };
+        let mut right_edge = 0.0;
+        let mut output = context.run_ui(input, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                right_edge = provider_grid(ui, &providers).rect.right();
+            });
+        });
+        output.textures_delta.clear();
+        assert!(right_edge <= 1280.0, "provider table is {right_edge} px wide");
     }
 
     #[test]

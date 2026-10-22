@@ -7,7 +7,8 @@
       "installed": true,
       "reason": null,
       "roles": ["judge"],
-      "features": []
+      "features": [],
+      "source": {"path": "/Users/macgyver/src/bips", "revision": "2a8cc8d9c6c9dcf264348dfd8f31a427614b44bc", "dirty": false, "runs": null, "runs_revision": null, "stale": false, "stale_reason": null}
     },
     "btclib": {
       "name": "btclib",
@@ -16,7 +17,8 @@
       "installed": true,
       "reason": null,
       "roles": ["create", "contribute", "resolve", "sign", "finalize", "extract", "judge", "receive"],
-      "features": ["global-share", "per-input-share"]
+      "features": ["global-share", "per-input-share"],
+      "source": {"path": "/Users/macgyver/src/btclib-wallet", "revision": "e4c1f7a0b9d2358c6e1a4f0d7b3c9e2a85f61d20", "dirty": true, "runs": "0.4.2", "runs_revision": "e4c1f7a0b9d2358c6e1a4f0d7b3c9e2a85f61d20", "stale": false, "stale_reason": null}
     },
     "coldcard": {
       "name": "Coldcard simulator",
@@ -25,7 +27,8 @@
       "installed": false,
       "reason": "checkout coldcard is not present",
       "roles": ["contribute", "resolve", "sign", "spend"],
-      "features": ["per-input-share", "co-owner", "sighash-default"]
+      "features": ["per-input-share", "co-owner", "sighash-default"],
+      "source": {"path": null, "revision": null, "dirty": null, "runs": null, "runs_revision": null, "stale": null, "stale_reason": null}
     },
     "spdk": {
       "name": "SPDK",
@@ -34,7 +37,8 @@
       "installed": true,
       "reason": null,
       "roles": ["finalize", "extract", "receive"],
-      "features": []
+      "features": [],
+      "source": {"path": "/Users/macgyver/src/spdk", "revision": "9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c", "dirty": false, "runs": "spdk@local:v0.3.1 rust-psbt@5f6e7d8c", "runs_revision": "9b7d3e21c4a80f56d1e2b3a4c5d6e7f8091a2b3c", "stale": true, "stale_reason": "spdk-cli/Cargo.lock changed in commit 6cd34a8 after spdk-cli was built; rebuild it"}
     }
   }
 }
