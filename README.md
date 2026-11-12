@@ -44,6 +44,28 @@ Per-backend prerequisites (full list in [docs/runbook.md](docs/runbook.md#prereq
 | btclib | `bip375-interop build btclib` (a venv inside the btclib-wallet checkout) |
 | silent-pay | `cargo`, plus `bitcoind` and `bitcoin-cli` for the MuSig2-SP regtest legs |
 
+## Interop v2
+
+`sp-interop` is a role-based harness installed beside `bip375-interop`. Each project is a
+provider that declares the roles it plays (create, update, sign, finalize, extract,
+judge), and every case is a chain of hops between providers, each hop checked by judges.
+Disagreements become findings, grouped by rule id. It reads the same `interop.yaml`.
+
+```sh
+sp-interop providers                 # installed providers and the roles they claim
+sp-interop vectors                   # BIP-375 test vectors against every judge and role
+sp-interop gate --project spdk       # pairwise cases for one provider
+sp-interop fuzz --seed 7 --budget 10m
+sp-interop vector-impact bips@A bips@B   # what changes between two vector revisions
+```
+
+The desktop app's **v2 runs** view starts these runs and reads their reports. See
+[docs/gui_runbook.md](docs/gui_runbook.md#v2-runs) for the screens,
+[docs/interop-v2-design.md](docs/interop-v2-design.md) for the provider contract and
+report format, [docs/interop-v2-plan.md](docs/interop-v2-plan.md) for status and open
+items, and [docs/vector-impact-plan.md](docs/vector-impact-plan.md) for the vector
+impact tools. The rest of this README covers the v1 harness, `bip375-interop`.
+
 ## Regression testing
 
 ### Guided desktop app
