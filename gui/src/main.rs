@@ -934,7 +934,13 @@ fn cli_arguments(config: &str, project: &str, allow_dirty: bool, action: Action,
         Action::Pin => args.push("pin"),
         Action::CoordinatorList => args.push("coordinator-list"),
         Action::CoordinatorSetup => args.extend(["coordinator-setup", scenario.unwrap()]),
-        Action::CoordinatorRun => args.extend(["run-coordinator", scenario.unwrap(), "--progress-json", "--release"]),
+        Action::CoordinatorRun => {
+            args.extend(["run-coordinator", scenario.unwrap(), "--progress-json"]);
+            // Release mode needs the interop.lock that only the pinned profiles have.
+            if config.starts_with("baseline/") || config.starts_with("baseline-musig2/") {
+                args.push("--release");
+            }
+        }
     }
     args.into_iter().map(str::to_string).collect()
 }
@@ -1212,12 +1218,14 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_commands_use_the_selected_scenario_and_full_release_gate() {
-        for config in ["baseline/interop.yaml", "baseline-musig2/interop.yaml", "interop.yaml"] {
+    fn coordinator_commands_use_the_selected_scenario_and_release_only_on_baselines() {
+        for (config, release) in [("baseline/interop.yaml", true), ("baseline-musig2/interop.yaml", true), ("interop.yaml", false)] {
+            let mut run = vec!["run-coordinator", "scenarios/a case.yaml", "--progress-json"];
+            if release { run.push("--release"); }
             for (action, tail) in [
                 (Action::CoordinatorList, vec!["coordinator-list"]),
                 (Action::CoordinatorSetup, vec!["coordinator-setup", "scenarios/a case.yaml"]),
-                (Action::CoordinatorRun, vec!["run-coordinator", "scenarios/a case.yaml", "--progress-json", "--release"]),
+                (Action::CoordinatorRun, run),
             ] {
                 let args = cli_arguments(config, "jade", true, action, Some("baseline/interop.lock"), Some("scenarios/a case.yaml"));
                 assert_eq!(&args[..5], &["-m", "bip375_interop.cli", "--config", config, "--allow-dirty"]);
