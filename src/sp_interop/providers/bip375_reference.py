@@ -23,7 +23,10 @@ def _reference_judge(checkout: Path):
     reference = checkout / REFERENCE_DIR
     for root in (reference, reference / "deps", reference / "deps" / "secp256k1lab" / "src"):
         sys.path.insert(0, str(root))
-    from validator.validate_psbt import validate_bip375_psbt
+    try:
+        from validator.validate_psbt import validate_bip375_psbt
+    except ImportError:
+        validate_bip375_psbt = _sequential_checks()
 
     def judge_psbt(text: str) -> tuple[bool, str]:
         ok, message, failing_check = validate_bip375_psbt(text)
@@ -32,6 +35,32 @@ def _reference_judge(checkout: Path):
         return False, f"reference: {failing_check} failed: {message}"
 
     return judge_psbt
+
+
+def _sequential_checks():
+    """The reference before it exported validate_bip375_psbt (bips master): run its four
+    checks in order, as that revision's test_runner.py does."""
+
+    from validator.psbt_bip375 import BIP375PSBT
+    from validator.validate_psbt import (
+        validate_ecdh_coverage,
+        validate_input_eligibility,
+        validate_output_scripts,
+        validate_psbt_structure,
+    )
+
+    checks = (("psbt_structure", validate_psbt_structure), ("ecdh_coverage", validate_ecdh_coverage),
+              ("input_eligibility", validate_input_eligibility), ("output_scripts", validate_output_scripts))
+
+    def validate(text: str) -> tuple[bool, str, str | None]:
+        psbt = BIP375PSBT.from_base64(text)
+        for name, check in checks:
+            ok, message = check(psbt)
+            if not ok:
+                return False, message, name
+        return True, "All checks passed", None
+
+    return validate
 
 
 if __name__ == "__main__":
