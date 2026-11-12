@@ -19,6 +19,7 @@ from bip375_interop.errors import ConfigurationError, InteropError
 from bip375_interop.fetch import fetch, plan_fetch
 
 from . import vectors as vector_tier
+from .impact import change_summary, render as render_impact, run_vectors, vector_impact
 from .case import CaseSpec
 from .compare import compare as compare_reports, render_text
 from .contract import ProviderClient
@@ -61,7 +62,13 @@ def _parser() -> argparse.ArgumentParser:
     vectors = commands.add_parser("vectors", help="BIP-375 vector tier")
     vectors.add_argument("--provider", action="extend", nargs="+", metavar="ID",
                          help="replay the workflow steps against these providers only")
-    vectors.add_argument("--vectors", type=Path)
+    vectors.add_argument("--vectors", metavar="PATH_OR_TARGET",
+                         help="vectors file, or checkout@rev (e.g. bips@2324@pr, bip375-test-generator@lptwtpov)")
+    vectors.add_argument("--spec", metavar="TARGET",
+                         help="bips revision the reference judge runs (default for a target: the same bips "
+                              "commit, or bips@master@origin for generator vectors)")
+    vectors.add_argument("--baseline", type=Path, metavar="REPORT",
+                         help="earlier vectors report.json to diff against, paired by vector description")
     vectors.add_argument("--judges-only", action="store_true",
                          help="judge the valid and invalid vectors; skip the workflow steps")
     check = commands.add_parser("provider-check", help="Level 0 for one provider")
@@ -103,6 +110,26 @@ def _parser() -> argparse.ArgumentParser:
     promote.add_argument("report", type=Path)
     promote.add_argument("case")
     promote.add_argument("--name", help="pinned case name (default: the case id)")
+    consumer_test = commands.add_parser("consumer-test", help="evaluate consumer test runner against test vector revisions")
+    consumer_test.add_argument("runners", nargs="+", help="runner revisions (e.g. bips@uukqmpnx- bips@uukqmpnx)")
+    consumer_test.add_argument("--vectors", nargs="+", required=True, help="vector revisions (e.g. bip375-test-generator@tvknsxnx)")
+    consumer_test.add_argument("--json", action="store_true", help="output structured JSON")
+    consumer_test.add_argument("--nested-task", action="store_true",
+                               help="also copy `task` into `supplementary` for runners that still read it there")
+    vectors_diff = commands.add_parser("vectors-diff", help="compare two existing vectors reports")
+    vectors_diff.add_argument("before", type=Path, help="baseline vectors report.json")
+    vectors_diff.add_argument("after", type=Path, help="vectors report.json to compare")
+    vectors_diff.add_argument("--json", action="store_true", help="output the changes block as JSON")
+    impact = commands.add_parser("vector-impact", help="compare two vector revisions across every judge")
+    impact.add_argument("before", help="baseline vectors target (e.g. bips@master@origin)")
+    impact.add_argument("after", help="vectors target to compare (e.g. bip375-test-generator@lptwtpov)")
+    impact.add_argument("--spec", metavar="TARGET", help="bips revision for the reference judge on both runs")
+    impact.add_argument("--judges", help="comma list of judge provider ids (default: every installed judge)")
+    impact.add_argument("--judges-only", action="store_true", help="skip the workflow role tier")
+    impact.add_argument("--runner", help="also run this bips runner revision on both sets (e.g. bips@txzqrlmx)")
+    impact.add_argument("--nested-task", action="store_true",
+                        help="for --runner: also copy `task` into `supplementary` for runners that read it there")
+    impact.add_argument("--json", action="store_true", help="output structured JSON")
     return parser
 
 
@@ -512,9 +539,10 @@ def _rules() -> tuple:
 def _vectors(registry: Registry, args: argparse.Namespace) -> int:
     for provider_id in args.provider or ():
         registry.get(provider_id)
-    path = args.vectors or vector_tier.default_path(registry)
-    report = vector_tier.run(registry, path, subjects=args.provider, judges_only=args.judges_only,
-                         rules=_rules(), artifacts_dir=registry.config.artifact_root / "v2")
+    baseline = _load_report(args.baseline) if args.baseline else None
+    report = run_vectors(registry, args.vectors, spec=args.spec, baseline=baseline,
+                         subjects=args.provider, judges_only=args.judges_only, rules=_rules(),
+                         artifacts_dir=registry.config.artifact_root / "v2")
     paths = write_report(registry.config.artifact_root / "v2" / report["run_id"], report)
     print(json.dumps(_vectors_summary(report, paths), indent=2))
     return report["exit_code"]
@@ -591,6 +619,45 @@ def _load_report(path: Path) -> dict:
     return report
 
 
+def _vector_impact(registry: Registry, args: argparse.Namespace) -> int:
+    judges = args.judges.split(",") if args.judges else None
+    for judge_id in judges or ():
+        registry.get(judge_id)
+    artifacts = registry.config.artifact_root / "v2"
+    before, after, runner = vector_impact(
+        registry, args.before, args.after, spec=args.spec, judges=judges, judges_only=args.judges_only,
+        runner=args.runner, nest_task=args.nested_task, rules=_rules(), artifacts_dir=artifacts)
+    paths = [write_report(artifacts / report["run_id"], report)[0] for report in (before, after)]
+    if args.json:
+        print(json.dumps({"before": str(paths[0]), "after": str(paths[1]),
+                          "changes": after["vectors"]["changes"], "runner": runner}, indent=2))
+    else:
+        print(render_impact(before, after, runner))
+        print(f"\nReports: {paths[0]}\n         {paths[1]}")
+    return 0
+
+
+def _vectors_diff(args: argparse.Namespace) -> int:
+    """Diff two vectors reports already on disk, paired by vector description."""
+
+    try:
+        before, after = _load_report(args.before), _load_report(args.after)
+    except InteropError as exc:
+        print(f"sp-interop: {exc}", file=sys.stderr)
+        return 2
+    for path, report in ((args.before, before), (args.after, after)):
+        if report["mode"] != "vectors":
+            print(f"sp-interop: {path} is a {report['mode']} report, not a vectors report", file=sys.stderr)
+            return 2
+    changes = change_summary(before, after)
+    if args.json:
+        print(json.dumps(changes, indent=2))
+    else:
+        after = {**after, "vectors": {**after["vectors"], "changes": changes}}
+        print(render_impact(before, after))
+    return 0
+
+
 def _compare(args: argparse.Namespace) -> int:
     """Exit 0 when every shared case matches the published run, 1 otherwise."""
 
@@ -601,16 +668,22 @@ def _compare(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command in ("vectors", "provider-check"):
+    if args.command in ("vectors", "provider-check", "vector-impact"):
         try:
             registry = Registry.load(REPO_ROOT, load_config(args.config),
                                          include_psbtlab=args.psbtlab)
             if args.command == "vectors":
                 return _vectors(registry, args)
+            if args.command == "vector-impact":
+                return _vector_impact(registry, args)
             return _provider_check(registry, args.manifest)
         except InteropError as exc:
             print(f"sp-interop: {exc}", file=sys.stderr)
             return 2
+    if args.command == "consumer-test":
+        return _consumer_test(args)
+    if args.command == "vectors-diff":
+        return _vectors_diff(args)
     if args.command not in ("providers", "case", "gate", "init", "compare", "fuzz", "replay",
                             "promote"):
         # Filled in by later milestones (see docs/interop-v2-design.md).
@@ -641,6 +714,95 @@ def main(argv: list[str] | None = None) -> int:
     except InteropError as exc:
         print(f"sp-interop: {exc}", file=sys.stderr)
         return 2
+
+
+def _consumer_test(args: argparse.Namespace) -> int:
+    from .consumer import run_evaluation
+    try:
+        outcomes, flips_list = run_evaluation(
+            runner_targets=args.runners,
+            vector_targets=args.vectors,
+            config_path=args.config,
+            nest_task=args.nested_task,
+        )
+    except InteropError as exc:
+        print(f"sp-interop consumer-test: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        data = {
+            "outcomes": {
+                f"{r}|{v}": {
+                    "runner": o.runner_target,
+                    "vectors": o.vectors_target,
+                    "total": o.total,
+                    "passed": o.passed,
+                    "failed": o.failed,
+                    "results": {
+                        k: {"kind": vr.kind, "status": vr.status, "error": vr.error}
+                        for k, vr in o.results.items()
+                    },
+                }
+                for (r, v), o in outcomes.items()
+            },
+            "flips": [
+                {
+                    "dimension": dim,
+                    "transition": trans,
+                    "flips": [
+                        {
+                            "description": f.description,
+                            "kind": f.kind,
+                            "before": f.before_status,
+                            "after": f.after_status,
+                            "before_error": f.before_error,
+                            "after_error": f.after_error,
+                        }
+                        for f in flist
+                    ],
+                }
+                for dim, trans, _, flist in flips_list
+            ],
+        }
+        print(json.dumps(data, indent=2))
+        return 0
+
+    print("")
+    col_width = max(len(v) for v in args.vectors)
+    col_width = max(col_width, 10)
+    row_label_width = max(len(r) for r in args.runners)
+    row_label_width = max(row_label_width, 12)
+
+    header = "Runner".ljust(row_label_width) + " | " + " | ".join(v.center(col_width) for v in args.vectors)
+    print(header)
+    print("-" * len(header))
+    for r in args.runners:
+        row_str = r.ljust(row_label_width) + " | "
+        cells = []
+        for v in args.vectors:
+            outcome = outcomes.get((r, v))
+            if outcome:
+                cells.append(f"{outcome.passed}/{outcome.total} passed".center(col_width))
+            else:
+                cells.append("-".center(col_width))
+        row_str += " | ".join(cells)
+        print(row_str)
+    print("")
+
+    for dim, trans, _, flist in flips_list:
+        if not flist:
+            continue
+        print(f"Flips for {trans}:")
+        for f in flist:
+            print(f"  * [{f.kind}] {f.description}")
+            print(f"      {f.before_status} -> {f.after_status}")
+            if f.after_error:
+                print(f"      Error (after): {f.after_error}")
+            elif f.before_error:
+                print(f"      Error (before): {f.before_error}")
+        print("")
+
+    return 0
 
 
 if __name__ == "__main__":
