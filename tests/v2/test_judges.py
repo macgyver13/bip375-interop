@@ -16,6 +16,7 @@ from bip375_interop.models import HarnessConfig
 from sp_interop.contract import ProviderClient
 from sp_interop.manifest import Registry
 from sp_interop.providers._judge import judge
+from sp_interop.vectors import hoist_task
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG = REPO / "interop.yaml"
@@ -43,7 +44,9 @@ def vectors(config):
     path = checkout.path / VECTORS if checkout is not None else None
     if path is None or not path.is_file():
         pytest.skip(f"bips checkout with {VECTORS} is not configured")
-    return json.loads(path.read_text())
+    data = json.loads(path.read_text())
+    hoist_task(data)
+    return data
 
 
 @contextmanager
@@ -91,7 +94,7 @@ def test_reference_accepts_valid_vectors(config, vectors):
 def test_reference_rejects_invalid_vectors(config, vectors):
     with _provider(config, REFERENCE) as client:
         for index, vector in enumerate(vectors["invalid"]):
-            if vector["supplementary"]["task"] not in INVALID_TASKS:
+            if vector.get("task") not in INVALID_TASKS:
                 continue
             verdict = _verdict(client, vector)["verdict"]
             assert verdict == "reject", f"invalid {index}: {vector['description']}"

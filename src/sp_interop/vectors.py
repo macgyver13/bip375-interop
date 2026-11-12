@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,11 +119,30 @@ def default_path(registry: Registry) -> Path:
     return checkout.path / VECTORS_FILE
 
 
+def hoist_task(vectors: dict) -> int:
+    """Move each vector's ``supplementary.task`` to its top-level ``task``; return how many moved.
+
+    The top-level ``task`` is canonical: it says what a consumer must do with the vector,
+    while ``supplementary`` only holds fixture data. Older files nest it.
+    """
+
+    moved = 0
+    for section in ("valid", "invalid", "workflows"):
+        for vector in vectors.get(section, []):
+            supplementary = vector.get("supplementary") or {}
+            if "task" not in vector and "task" in supplementary:
+                vector["task"] = supplementary.pop("task")
+                moved += 1
+    return moved
+
+
 def load_vectors(path: Path) -> dict:
     try:
-        return json.loads(path.read_text())
+        vectors = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         raise VectorError(f"cannot read vectors {path}: {exc}") from exc
+    hoist_task(vectors)
+    return vectors
 
 
 @dataclass(frozen=True)
@@ -136,7 +156,7 @@ class Step:
 
     @property
     def task(self) -> str:
-        return self.vector["supplementary"]["task"]
+        return self.vector["task"]
 
     @property
     def label(self) -> str:
@@ -162,7 +182,7 @@ def workflow_steps(vectors: Mapping[str, Any]) -> list[Step]:
 
 
 def _step_role(vector: Mapping[str, Any]) -> Role | None:
-    task = vector["supplementary"]["task"]
+    task = vector["task"]
     if task == "create":
         return None
     if task == "update":
@@ -385,9 +405,11 @@ def split_findings(case_id: str, votes: Sequence[Mapping[str, Any]], expected: s
 def judge_case(kind: str, index: int, vector: Mapping[str, Any], pool: Pool,
                judges: Sequence[str]) -> tuple[dict, list[Finding]]:
     case_id = f"vector-{kind}-{index}"
-    task = vector["supplementary"]["task"]
+    task = vector.get("task")
     stage = "finalize" if task == "finalize" else "sign"
-    comparable = "checks" not in vector
+    # A `checks` list scopes a vector to some checks. An invalid PSBT must still be rejected
+    # by a complete validator, but a valid one may fail checks outside its scope.
+    comparable = "checks" not in vector or kind == "invalid"
     expected = ("accept" if kind == "valid" else "reject") if comparable else "not comparable"
     votes = collect_votes(pool, judges, {"psbt": vector["psbt"], "stage": stage})
     for vote in votes:
@@ -682,7 +704,9 @@ def run(registry: Registry, vectors_path: Path, *, subjects: Sequence[str] | Non
         for kind in ("valid", "invalid"):
             for index, vector in enumerate(vectors[kind]):
                 pairs.append(judge_case(kind, index, vector, pool, judges))
-        if subjects:
+        if subjects and "workflows" in vectors and "wallets" not in vectors:
+            print("warning: vectors have workflows but no wallets, so the role tier was skipped", file=sys.stderr)
+        elif subjects and "workflows" in vectors:
             runner = RoleRunner(pool, registry, subjects, judges, vectors["wallets"], artifacts)
             pairs += runner.run(workflow_steps(vectors))
         providers = {}

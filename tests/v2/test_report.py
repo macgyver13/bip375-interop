@@ -192,7 +192,7 @@ def test_case_label_from_spec():
 
 
 def test_workflow_step_label_and_mode_labels():
-    steps = workflow_steps({"workflows": [{"description": "Alpha: create it", "supplementary": {"task": "create"}}]})
+    steps = workflow_steps({"workflows": [{"description": "Alpha: create it", "task": "create"}]})
     assert steps[0].id == "workflow1-step1"
     assert steps[0].label == "Workflow 1 step 1: Alpha: create it"
     assert _report()["mode_label"] == "Single case"

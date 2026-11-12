@@ -96,7 +96,7 @@ def vector_path(registry):
 
 @pytest.fixture(scope="module")
 def vector_data(vector_path):
-    return json.loads(vector_path.read_text())
+    return vectors.load_vectors(vector_path)
 
 
 def test_workflow_steps_and_roles(vector_data):
@@ -124,10 +124,13 @@ def test_manifest_from_the_updater_psbt(vector_data):
     assert inp["txid"] == creator["inputs"][0]["prevout_txid"]
     assert inp["sequence"] == creator["inputs"][0]["sequence"]
     assert inp["script_pubkey_hex"] == updater["supplementary"]["inputs"][0]["witness_utxo"][18:]
+    # The vectors write the path as text, for example "m/84'/1'/0'/0/0".
+    path = [int(step.rstrip("'")) + (0x80000000 if step.endswith("'") else 0)
+            for step in updater["supplementary"]["inputs"][0]["derivation_path"].split("/")[1:]]
     assert inp["bip32_derivations"] == [{
         "pubkey_hex": updater["supplementary"]["inputs"][0]["public_key"],
         "master_fingerprint_hex": "73c5da0a",
-        "path": updater["supplementary"]["inputs"][0]["derivation_path"]}]
+        "path": path}]
     info = creator["outputs"][0]["sp_v0_info"]
     assert manifest["recipients"] == [{"amount_sat": 95000, "scan_pubkey_hex": info[:66],
                                        "spend_pubkey_hex": info[66:]}]
@@ -144,15 +147,15 @@ def test_judge_tier_over_installed_judges(registry, vector_path):
     report = vectors.run(registry, vector_path, judges_only=True)
     validate_report(report)
     assert report["mode"] == "vectors"
-    assert len(report["cases"]) == 54
+    assert len(report["cases"]) == 67
     judges = report["vectors"]["judges"]
-    assert judges[vectors.REFERENCE] == {"agree": 52, "disagree": 0, "n/a": 0,
-                                         "not comparable": 2, "error": 0}
+    assert judges[vectors.REFERENCE] == {"agree": 67, "disagree": 0, "n/a": 0,
+                                         "not comparable": 0, "error": 0}
     for judge, counts in judges.items():
         assert counts["error"] == 0, judge
-        assert sum(counts.values()) == 54
+        assert sum(counts.values()) == 67
     by_id = {case["id"]: case for case in report["cases"]}
-    assert by_id["vector-valid-0"]["expected"] == "not comparable"
+    assert by_id["vector-valid-0"]["expected"] == "accept"
     for case in report["cases"]:
         for finding in case["findings"]:
             assert finding["class"] == "judge-split"
@@ -223,3 +226,12 @@ def test_coldcard_signer_steps(registry, vector_path):
     assert hops["workflow3-step3"]["result"] == "pass"            # contribute as test-a
     assert hops["workflow3-step4"]["result"] == "pass"            # resolve as vector-zoo
     assert hops["workflow3-step5"]["result"] in ("pass", "differs")
+
+
+def test_workflows_without_wallets_skip_the_role_tier(registry, tmp_path, capsys):
+    path = tmp_path / "vectors.json"
+    path.write_text(json.dumps({"valid": [], "invalid": [], "workflows": [
+        {"psbt": "", "description": "w: step", "task": "create", "supplementary": {}}]}))
+    report = vectors.run(registry, path, subjects=["btclib"], judges=[])
+    assert report["cases"] == []
+    assert "no wallets" in capsys.readouterr().err
