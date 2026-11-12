@@ -426,7 +426,8 @@ adds an empty output script on roundtrip; libwally drops a zero global
 `TX_MODIFIABLE` field. Other parser failures or PSBT field changes fail the stage.
 
 The manifest claims `evidence` only for a full, strict, intent-declaring BIP-375 run
-with both independent validators passed and Interop Lab passed on every snapshot.
+with every independent validator passed (Caravan, SPDK and btclib, less the scenario's
+coordinator) and Interop Lab passed on every snapshot.
 Missing Docker or another `not run` stage is `not-evidence`, even if signing completed.
 Structural and combiner modes keep their weaker scope. A Lab pass with an explicitly
 allowed finding records that finding; it does not claim that the affected adapter

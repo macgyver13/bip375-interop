@@ -12,7 +12,7 @@ validate scenario:
 gui:
     cargo r -r --manifest-path gui/Cargo.toml
 
-# Release gate: both validators on every bip375 scenario, plus both MuSig2 regtest legs.
+# Release gate: all three validators on every bip375 scenario, plus both MuSig2 regtest legs.
 # Runs the MuSig2 baseline, the profile whose lock expectations.yaml names; args go to check.
 release *args:
     PYTHONPATH={{project_root}}/src python3 -m bip375_interop.cli --config {{project_root}}/baseline-musig2/interop.yaml check --release {{args}}

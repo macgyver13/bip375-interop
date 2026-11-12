@@ -58,7 +58,7 @@ cargo run --manifest-path gui/Cargo.toml
 The app defaults to the **BIP-375 baseline** and **harness** (all code).
 Use **Check setup** to inspect checkout revisions, **Preview cases** to see selection
 and missing PSBTs, then **Verify now**. For the full gate, choose **BIP-375 + MuSig2
-baseline** with **harness**. It applies Caravan and SPDK to
+baseline** with **harness**. It applies Caravan, SPDK and btclib to
 BIP-375/BIP-376 scenarios and runs both MuSig2-SP regtest architectures. Progress
 shows the active case and completed count; the report shows each status, label, and
 reason. **Open full HTML report** opens the saved report in the default browser.
@@ -262,9 +262,9 @@ Per-scenario status, findings and the manual MuSig2-SP recipe are in
   worker and declaring its own build/test/native-suite commands. `coldcard_worker.py`
   is the native-suite variant (Milestone 1): runs a backend's own upstream test suite
   in a disposable checkout copy rather than the persistent PSBT protocol.
-- **Validators** -- Caravan and SPDK re-check PSBT snapshots and never sign.
+- **Validators** -- Caravan, SPDK and btclib re-check PSBT snapshots and never sign.
   They are the release-gate validators. A scenario may list them under
-  `validators:`, `check --exhaustive` attaches both to every bip375 scenario,
+  `validators:`, `check --exhaustive` attaches all three to every bip375 scenario,
   and `check --release` does that and also runs both MuSig2 regtest
   architectures. `check --project caravan` selects the scenarios that name it.
   `verify_bip375_completion` is not this check: it uses embit.
