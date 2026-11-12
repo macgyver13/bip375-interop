@@ -11,7 +11,7 @@ use crate::v2_rules;
 use eframe::egui::{self, Align, Color32, RichText, Visuals};
 use eframe::egui::collapsing_header::CollapsingState;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -73,6 +73,14 @@ pub struct State {
     delta: Option<Result<v2_delta::Delta, String>>,
     published: String,
     mode: Mode,
+    /// Vectors mode: a `checkout@rev` target (blank: the bips checkout as it is), a bips
+    /// spec revision (blank: the CLI default), a baseline vectors run, and judges only.
+    vectors_target: String,
+    vectors_spec: String,
+    vectors_baseline: Option<PathBuf>,
+    vectors_judges_only: bool,
+    /// The last `vectors-diff` of two vectors runs picked in Runs.
+    vector_diff: Option<VectorDiff>,
     case_path: String,
     /// Case files under cases/ and cases/pinned/, read on reload.
     cases: Vec<crate::v2_cases::CaseFile>,
@@ -94,6 +102,14 @@ pub struct State {
     error: Option<String>,
 }
 
+/// A comparison of two vectors runs already on disk: `after` is the run on screen.
+struct VectorDiff {
+    after: PathBuf,
+    before: PathBuf,
+    /// None while `vectors-diff` runs.
+    changes: Option<Result<v2_report::Changes, String>>,
+}
+
 #[derive(Clone, PartialEq)]
 enum Purpose {
     /// A vectors, gate or case run. Its report opens in Runs.
@@ -108,6 +124,8 @@ enum Purpose {
     Replay,
     /// `promote` of one case into cases/pinned.
     Promote,
+    /// `vectors-diff` of two vectors runs.
+    VectorDiff,
 }
 
 struct Job {
@@ -143,6 +161,8 @@ struct Picks {
     toggle_cause: Option<String>,
     /// A cause to expand in the run's overview, from a rule's hit on the Rules screen.
     open_cause: Option<String>,
+    /// A vectors run to compare the vectors run on screen with.
+    compare_with: Option<PathBuf>,
 }
 
 /// Returns true when the Providers delta panel asks for the Regression checks view.
@@ -216,7 +236,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, root: &Path) -> bool {
                                 picks.tab = Some(Tab::History);
                             }
                             if let Some(vectors) = report.vectors.as_ref().filter(|_| report.mode == "vectors") {
-                                vectors_summary(ui, vectors);
+                                let diff = state.vector_diff.as_ref().filter(|diff| diff.after == run.dir);
+                                let vector_picks = vectors_summary(ui, run, report, vectors, &state.runs, diff, idle);
+                                picks.case = picks.case.take().or(vector_picks.case);
+                                picks.run = picks.run.take().or(vector_picks.run);
+                                picks.compare_with = vector_picks.compare_with;
                             }
                         }
                         Err(error) => {
@@ -354,6 +378,30 @@ impl State {
         if let Some(source) = picks.promote {
             self.promote(root, &source);
         }
+        if let Some(before) = picks.compare_with {
+            self.compare_vectors(root, before);
+        }
+    }
+
+    /// Diffs the vectors run on screen against `before`, both already on disk.
+    fn compare_vectors(&mut self, root: &Path, before: PathBuf) {
+        let Some(after) = self.selected_run.clone() else {
+            return;
+        };
+        let args = vectors_diff_arguments(&before.join(v2_report::REPORT_JSON), &after.join(v2_report::REPORT_JSON));
+        self.vector_diff = Some(VectorDiff { after, before, changes: None });
+        self.spawn(root, Purpose::VectorDiff, args, "Comparing vectors runs");
+    }
+
+    fn finish_vector_diff(&mut self, code: i32, stdout: &str, stderr: &str) {
+        let changes = match (code, serde_json::from_str::<v2_report::Changes>(stdout)) {
+            (0, Ok(changes)) => Ok(changes),
+            (0, Err(error)) => Err(format!("vectors-diff output does not parse: {error}")),
+            _ => Err(error_detail(code, stderr)),
+        };
+        if let Some(diff) = &mut self.vector_diff {
+            diff.changes = Some(changes);
+        }
     }
 
     /// Selects the newest readable run, as opening Runs does.
@@ -405,7 +453,17 @@ impl State {
     /// Starts the run for the mode on screen.
     fn start(&mut self, root: &Path) {
         let (args, label) = match self.mode {
-            Mode::Vectors => (vectors_arguments(), "vectors".to_owned()),
+            Mode::Vectors => {
+                let baseline = self.vectors_baseline.as_ref().map(|dir| dir.join(v2_report::REPORT_JSON));
+                let args = vectors_arguments(
+                    &self.vectors_target,
+                    &self.vectors_spec,
+                    baseline.as_deref(),
+                    self.vectors_judges_only,
+                );
+                let target = self.vectors_target.trim();
+                (args, if target.is_empty() { "vectors".to_owned() } else { format!("vectors {target}") })
+            }
             Mode::Gate => {
                 let project = self.gate_project.clone().unwrap_or_default();
                 let args = gate_arguments(&project, &self.budget, self.prevouts, false);
@@ -489,6 +547,7 @@ impl State {
                     Purpose::Delta => self.finish_delta(code, &stdout, &stderr),
                     Purpose::Replay => self.finish_replay(root, code, &stdout, &stderr),
                     Purpose::Promote => self.finish_promote(code, &stdout, &stderr),
+                    Purpose::VectorDiff => self.finish_vector_diff(code, &stdout, &stderr),
                 }
             }
         }
@@ -679,9 +738,7 @@ fn new_run_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) {
         ui.radio_value(&mut state.mode, Mode::Case, "Case");
     });
     match state.mode {
-        Mode::Vectors => {
-            ui.label("Replays the BIP-375 vectors against every installed provider and judges each valid and invalid vector. The report opens in Runs.");
-        }
+        Mode::Vectors => vectors_controls(ui, state),
         Mode::Gate => gate_controls(ui, state),
         Mode::Fuzz => {
             ui.label("Seeded random cases until the budget or the case limit stops the run. A finding that matches no rule is shrunk. The report opens in Runs.");
@@ -716,6 +773,46 @@ fn new_run_screen(ui: &mut egui::Ui, state: &mut State, root: &Path) {
                 }
             });
     }
+}
+
+fn vectors_controls(ui: &mut egui::Ui, state: &mut State) {
+    ui.label("Judges every valid and invalid vector and replays the workflow steps against every installed provider. The report opens in Runs.");
+    ui.horizontal(|ui| {
+        ui.label("Vectors");
+        ui.add(egui::TextEdit::singleline(&mut state.vectors_target).hint_text("bips@2316@pr").desired_width(220.0))
+            .on_hover_text("Blank runs the bips checkout as it is. Otherwise checkout@rev in bips or bip375-test-generator.");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Spec");
+        ui.add(egui::TextEdit::singleline(&mut state.vectors_spec).hint_text("bips@master@origin").desired_width(220.0))
+            .on_hover_text("The bips revision the reference judge runs at. Blank: the same bips commit for bips vectors, bips@master@origin for generator vectors.");
+    });
+    let label = |run: &Run| match &run.report {
+        Ok(report) => format!("{} · {}", v2_overview::mode_label(report), report.run_id),
+        Err(_) => run.name(),
+    };
+    let vector_runs: Vec<&Run> = state
+        .runs
+        .iter()
+        .filter(|run| run.report.as_ref().is_ok_and(|report| report.mode == "vectors"))
+        .collect();
+    let selected = state
+        .vectors_baseline
+        .as_ref()
+        .and_then(|dir| vector_runs.iter().find(|run| &run.dir == dir))
+        .map_or_else(|| "None".to_owned(), |run| label(run));
+    let mut baseline = state.vectors_baseline.clone();
+    ui.horizontal(|ui| {
+        ui.label("Compare with");
+        egui::ComboBox::from_id_salt("v2-vectors-baseline").selected_text(selected).show_ui(ui, |ui| {
+            ui.selectable_value(&mut baseline, None, "None");
+            for run in &vector_runs {
+                ui.selectable_value(&mut baseline, Some(run.dir.clone()), label(run));
+            }
+        });
+    });
+    state.vectors_baseline = baseline;
+    ui.checkbox(&mut state.vectors_judges_only, "Judges only (skip the workflow role tier and its devices)");
 }
 
 fn gate_controls(ui: &mut egui::Ui, state: &mut State) {
@@ -828,8 +925,59 @@ fn case_controls(ui: &mut egui::Ui, state: &mut State) {
     });
 }
 
-/// The vectors-mode summary: outcomes per provider and workflow role, then judge agreement.
-fn vectors_summary(ui: &mut egui::Ui, vectors: &v2_report::Vectors) {
+/// What a click in the vectors summary asks for: a case in this run, or another run.
+#[derive(Default)]
+struct VectorPicks {
+    case: Option<String>,
+    run: Option<PathBuf>,
+    compare_with: Option<PathBuf>,
+}
+
+/// Statuses that put a judge or provider on the wrong side of a vector.
+const FAILING: [&str; 4] = ["disagree", "error", "fail", "differs"];
+
+/// A change worth listing: a subject now on the wrong side, or one whose settled status
+/// moved. A new vector handled correctly, or skipped, is not news.
+fn notable(change: &v2_report::Change) -> bool {
+    FAILING.contains(&change.after.as_str()) || (change.before != "missing" && change.after != "missing")
+}
+
+/// "6" when the baseline had the same count, "4 → 6" when it differs.
+fn count_against(now: u64, was: Option<u64>) -> String {
+    match was {
+        Some(was) if was != now => format!("{was} → {now}"),
+        _ => now.to_string(),
+    }
+}
+
+/// The vectors-mode summary: where the vectors came from, outcomes per provider and
+/// workflow role, judge agreement, then what changed against the baseline run.
+fn vectors_summary(
+    ui: &mut egui::Ui,
+    run: &Run,
+    report: &Report,
+    vectors: &v2_report::Vectors,
+    runs: &[Run],
+    diff: Option<&VectorDiff>,
+    idle: bool,
+) -> VectorPicks {
+    let mut picks = VectorPicks::default();
+    // A run made with --baseline carries its changes; otherwise a comparison picked here.
+    let baseline = match &vectors.changes {
+        Some(changes) => {
+            runs.iter().find(|other| other.report.as_ref().is_ok_and(|other| other.run_id == changes.baseline))
+        }
+        None => diff.and_then(|diff| runs.iter().find(|other| other.dir == diff.before)),
+    };
+    let was = baseline.and_then(|run| run.report.as_ref().ok()).and_then(|other| other.vectors.as_ref());
+    for (title, revision) in [("Vectors from", &vectors.source), ("Reference judge at", &vectors.spec)] {
+        if let Some(revision) = revision {
+            ui.label(format!("{title} {} ({})", revision.target, short_commit(&revision.commit)));
+        }
+    }
+    for warning in &vectors.warnings {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("Warning: {warning}"));
+    }
     ui.strong("Vectors: outcomes per provider and role");
     ui.small("Each cell reads pass / differs / fail / unsupported. Fail is shown in the error color, differs in the warning color.");
     let roles: Vec<&str> = WORKFLOW_ROLES
@@ -860,24 +1008,188 @@ fn vectors_summary(ui: &mut egui::Ui, vectors: &v2_report::Vectors) {
         }
     });
     ui.strong("Judge agreement");
-    ui.small("Votes that match, or miss, each vector's expected verdict.");
+    ui.small(if was.is_some() {
+        "Votes that match, or miss, each vector's expected verdict. \"4 → 6\" is the baseline run, then this one."
+    } else {
+        "Votes that match, or miss, each vector's expected verdict."
+    });
     egui::Grid::new("v2-judges").striped(true).show(ui, |ui| {
         for header in ["Judge", "Agree", "Disagree", "n/a", "Not comparable", "Error"] {
             ui.strong(header);
         }
         ui.end_row();
         for (judge, agreement) in &vectors.judges {
+            let before = was.and_then(|was| was.judges.get(judge));
             let warn = (agreement.disagree > 0).then_some(ui.visuals().warn_fg_color);
             let error = (agreement.error > 0).then_some(ui.visuals().error_fg_color);
             ui.label(judge.as_str());
-            ui.label(agreement.agree.to_string());
-            ui.label(colored(agreement.disagree.to_string(), warn));
-            ui.label(agreement.not_applicable.to_string());
-            ui.label(agreement.not_comparable.to_string());
-            ui.label(colored(agreement.error.to_string(), error));
+            ui.label(count_against(agreement.agree, before.map(|b| b.agree)));
+            ui.label(colored(count_against(agreement.disagree, before.map(|b| b.disagree)), warn));
+            ui.label(count_against(agreement.not_applicable, before.map(|b| b.not_applicable)));
+            ui.label(count_against(agreement.not_comparable, before.map(|b| b.not_comparable)));
+            ui.label(colored(count_against(agreement.error, before.map(|b| b.error)), error));
             ui.end_row();
         }
     });
+    if let Some(changes) = &vectors.changes {
+        changes_panel(ui, report, changes, baseline, &mut picks);
+        return picks;
+    }
+    let others: Vec<&Run> = runs
+        .iter()
+        .filter(|other| other.dir != run.dir && other.report.as_ref().is_ok_and(|other| other.mode == "vectors"))
+        .collect();
+    if others.is_empty() {
+        return picks;
+    }
+    ui.separator();
+    let label = |other: &Run| match &other.report {
+        Ok(report) => format!("{} · {}", v2_overview::mode_label(report), report.run_id),
+        Err(_) => other.name(),
+    };
+    let mut chosen = diff.map(|diff| diff.before.clone());
+    let selected = baseline.map_or_else(|| "Pick a vectors run".to_owned(), label);
+    ui.horizontal(|ui| {
+        ui.label("Compare with");
+        ui.add_enabled_ui(idle, |ui| {
+            egui::ComboBox::from_id_salt("v2-vectors-compare").selected_text(selected).show_ui(ui, |ui| {
+                for other in &others {
+                    ui.selectable_value(&mut chosen, Some(other.dir.clone()), label(other));
+                }
+            });
+        });
+    });
+    if chosen != diff.map(|diff| diff.before.clone()) {
+        picks.compare_with = chosen;
+    }
+    match diff.map(|diff| &diff.changes) {
+        Some(None) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Comparing the two runs.");
+            });
+        }
+        Some(Some(Err(error))) => {
+            ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+        }
+        Some(Some(Ok(changes))) => changes_panel(ui, report, changes, baseline, &mut picks),
+        None => {}
+    }
+    picks
+}
+
+fn short_commit(commit: &str) -> &str {
+    &commit[..commit.len().min(8)]
+}
+
+/// A vector as a link to its case in this run, or plain text when the run has no such case.
+fn vector_link(ui: &mut egui::Ui, report: &Report, section: &str, description: &str, picks: &mut VectorPicks) {
+    let text = format!("[{section}] {description}");
+    match report.cases.iter().find(|case| case.kind == section && case.description == description) {
+        Some(case) => {
+            if ui.link(text).clicked() {
+                picks.case = Some(case.id.clone());
+            }
+        }
+        None => {
+            ui.label(text);
+        }
+    }
+}
+
+/// What moved against the baseline run: per-subject status changes, vectors added and
+/// removed, wrong-side statuses that persist, and vectors with a new PSBT only.
+fn changes_panel(
+    ui: &mut egui::Ui,
+    report: &Report,
+    changes: &v2_report::Changes,
+    baseline: Option<&Run>,
+    picks: &mut VectorPicks,
+) {
+    ui.separator();
+    ui.strong(format!("Changes against {}", changes.baseline));
+    match baseline {
+        Some(run) => {
+            if ui.link("Open the baseline run").clicked() {
+                picks.run = Some(run.dir.clone());
+            }
+        }
+        None => {
+            ui.small(format!("The baseline run is not under {}/.", v2_report::RUNS_DIR));
+        }
+    }
+    let notable: Vec<&v2_report::Change> = changes.items.iter().filter(|change| notable(change)).collect();
+    if notable.is_empty() && changes.added.is_empty() && changes.removed.is_empty() {
+        ui.label("No judge or provider changed its status on any vector.");
+    }
+    let mut subjects: BTreeMap<&str, Vec<&v2_report::Change>> = BTreeMap::new();
+    for change in notable {
+        subjects.entry(change.subject.as_str()).or_default().push(change);
+    }
+    let warn = ui.visuals().warn_fg_color;
+    let error = ui.visuals().error_fg_color;
+    for (subject, list) in subjects {
+        ui.strong(subject);
+        let errors: Vec<&&v2_report::Change> = list.iter().filter(|change| change.after == "error").collect();
+        if let Some(first) = errors.first() {
+            let last_line = first.reason.trim().lines().last().unwrap_or_default();
+            ui.colored_label(error, format!("{} vectors errored: {last_line}", errors.len()));
+        }
+        for change in list.iter().filter(|change| change.after != "error") {
+            vector_link(ui, report, &change.section, &change.description, picks);
+            let failing = FAILING.contains(&change.after.as_str());
+            let mut line = format!("{} → {}", change.before, change.after);
+            if failing && !change.reason.is_empty() {
+                line.push_str(&format!(" ({})", change.reason));
+            }
+            ui.indent(("change", subject, &change.description), |ui| {
+                ui.label(colored(line, failing.then_some(warn)));
+            });
+        }
+    }
+    if !changes.added.is_empty() {
+        ui.strong(format!("Added vectors ({})", changes.added.len()));
+        for vector in &changes.added {
+            vector_link(ui, report, &vector.section, &vector.description, picks);
+        }
+    }
+    if !changes.removed.is_empty() {
+        ui.strong(format!("Removed vectors ({})", changes.removed.len()));
+        for vector in &changes.removed {
+            ui.label(format!("[{}] {}", vector.section, vector.description));
+        }
+    }
+    if !changes.persisting.is_empty() {
+        egui::CollapsingHeader::new(format!("Still on the wrong side, unchanged ({})", changes.persisting.len()))
+            .id_salt("v2-vectors-persisting")
+            .default_open(true)
+            .show(ui, |ui| {
+                for entry in &changes.persisting {
+                    ui.strong(entry.subject.as_str());
+                    vector_link(ui, report, &entry.section, &entry.description, picks);
+                    let mut line = entry.status.clone();
+                    if !entry.reason.is_empty() {
+                        line.push_str(&format!(" ({})", entry.reason));
+                    }
+                    ui.indent(("persisting", &entry.subject, &entry.description), |ui| {
+                        ui.label(colored(line, Some(warn)));
+                    });
+                }
+            });
+    }
+    if !changes.psbt_changed.is_empty() {
+        egui::CollapsingHeader::new(format!(
+            "{} vectors have a new PSBT and no status change",
+            changes.psbt_changed.len()
+        ))
+        .id_salt("v2-vectors-psbt-changed")
+        .default_open(false)
+        .show(ui, |ui| {
+            for vector in &changes.psbt_changed {
+                vector_link(ui, report, &vector.section, &vector.description, picks);
+            }
+        });
+    }
 }
 
 fn outcome_tone(visuals: &Visuals, outcomes: &Outcomes) -> Option<Color32> {
@@ -1470,9 +1782,28 @@ fn delta_arguments(provider: &str, lock: &str) -> Vec<String> {
     args
 }
 
-fn vectors_arguments() -> Vec<String> {
+fn vectors_diff_arguments(before: &Path, after: &Path) -> Vec<String> {
+    let mut args = strings(["-m", "sp_interop.cli", "vectors-diff"]);
+    args.extend([before.display().to_string(), after.display().to_string(), "--json".to_owned()]);
+    args
+}
+
+/// Blank target and spec leave the CLI defaults in place.
+fn vectors_arguments(target: &str, spec: &str, baseline: Option<&Path>, judges_only: bool) -> Vec<String> {
     // The vectors command has no --progress-json flag; its report opens when it finishes.
-    strings(["-m", "sp_interop.cli", "vectors"])
+    let mut args = strings(["-m", "sp_interop.cli", "vectors"]);
+    for (flag, value) in [("--vectors", target.trim()), ("--spec", spec.trim())] {
+        if !value.is_empty() {
+            args.extend([flag.to_owned(), value.to_owned()]);
+        }
+    }
+    if let Some(baseline) = baseline {
+        args.extend(["--baseline".to_owned(), baseline.display().to_string()]);
+    }
+    if judges_only {
+        args.push("--judges-only".to_owned());
+    }
+    args
 }
 
 /// A blank budget leaves the CLI default in place.
@@ -1603,6 +1934,7 @@ mod tests {
 
     const PROVIDERS: &str = include_str!("../tests/fixtures/providers-sample.json");
     const VECTORS: &str = include_str!("../tests/fixtures/report-vectors.json");
+    const VECTOR_CHANGES: &str = include_str!("../tests/fixtures/report-vectors-changes.json");
 
     fn text(shape: &Shape, texts: &mut Vec<String>) {
         match shape {
@@ -1666,7 +1998,8 @@ mod tests {
     fn allow_dirty_is_a_global_flag_before_the_command() {
         let args = with_allow_dirty(case_run_arguments("c.yaml", Prevouts::Offline), true);
         assert_eq!(&args[..4], ["-m", "sp_interop.cli", "--allow-dirty", "case"]);
-        assert_eq!(with_allow_dirty(vectors_arguments(), false), vectors_arguments());
+        let vectors = vectors_arguments("", "", None, false);
+        assert_eq!(with_allow_dirty(vectors.clone(), false), vectors);
     }
 
     #[test]
@@ -1683,7 +2016,14 @@ mod tests {
 
     #[test]
     fn vectors_gate_and_providers_arguments_follow_the_documented_cli() {
-        assert_eq!(vectors_arguments(), ["-m", "sp_interop.cli", "vectors"]);
+        assert_eq!(vectors_arguments(" ", "", None, false), ["-m", "sp_interop.cli", "vectors"]);
+        assert_eq!(
+            vectors_arguments(" bips@2316@pr ", "bips@master@origin", Some(Path::new("artifacts/v2/a/report.json")), true),
+            [
+                "-m", "sp_interop.cli", "vectors", "--vectors", "bips@2316@pr", "--spec", "bips@master@origin",
+                "--baseline", "artifacts/v2/a/report.json", "--judges-only",
+            ]
+        );
         assert_eq!(providers_arguments(), ["-m", "sp_interop.cli", "providers", "--json", "--hello"]);
         assert_eq!(
             gate_arguments("btclib", "10m", Prevouts::Offline, false),
@@ -1830,6 +2170,131 @@ mod tests {
             }
             assert!(right_edge <= width, "Vectors run overflows at {width}: {right_edge}");
         }
+    }
+
+    /// A vectors run with a baseline: the changes report selected, the baseline run beside it.
+    fn vector_changes_state() -> State {
+        let after = PathBuf::from("/nonexistent/artifacts/v2/after");
+        let before = PathBuf::from("/nonexistent/artifacts/v2/before");
+        State {
+            loaded: true,
+            tab: Tab::Runs,
+            runs: vec![
+                Run { dir: after.clone(), report: Ok(v2_report::parse(VECTOR_CHANGES).unwrap()) },
+                Run { dir: before, report: Ok(v2_report::parse(VECTORS).unwrap()) },
+            ],
+            selected_run: Some(after),
+            providers: Some(v2_providers::parse(PROVIDERS)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn vectors_run_with_a_baseline_shows_its_source_spec_warnings_and_changes() {
+        let mut state = vector_changes_state();
+        for width in [640.0, 900.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in [
+                "Vectors from bip375-test-generator@lptwtpov (20631653)",
+                "Reference judge at bips@master@origin (99e21c81)",
+                "Changes against vectors-20261020T210000Z",
+                "Open the baseline run",
+                "2 → 1",
+                "agree → disagree (btclib rejects the label)",
+                "disagree → agree",
+                "1 vectors errored: ImportError: nope",
+                "Added vectors (1)",
+                "[invalid] a brand new vector",
+                "Removed vectors (1)",
+                "[valid] an old vector",
+                "Still on the wrong side, unchanged (1)",
+                "disagree (finalized and extracted by rust-psbt)",
+                "1 vectors have a new PSBT and no status change",
+            ] {
+                assert!(texts.iter().any(|text| text.contains(expected)), "missing {expected:?} at {width}");
+            }
+            assert!(texts.iter().any(|text| text.starts_with("Warning: bip375-test-generator@lptwtpov")));
+            // A new vector handled correctly is not listed as a change, and errors are collapsed.
+            assert!(!texts.iter().any(|text| text.contains("missing → agree")));
+            assert!(!texts.iter().any(|text| text.contains("Traceback")));
+            assert!(right_edge <= width, "Vectors changes overflow at {width}: {right_edge}");
+        }
+    }
+
+    #[test]
+    fn change_filter_and_baseline_counts() {
+        let change = |before: &str, after: &str| v2_report::Change {
+            before: before.into(),
+            after: after.into(),
+            ..Default::default()
+        };
+        assert!(notable(&change("missing", "disagree")));
+        assert!(notable(&change("agree", "n/a")));
+        assert!(!notable(&change("missing", "agree")));
+        assert!(!notable(&change("agree", "missing")));
+        assert_eq!(count_against(6, Some(4)), "4 → 6");
+        assert_eq!(count_against(6, Some(6)), "6");
+        assert_eq!(count_against(6, None), "6");
+    }
+
+    #[test]
+    fn new_run_vectors_controls_offer_target_spec_baseline_and_judges_only() {
+        let mut state = vector_changes_state();
+        state.tab = Tab::NewRun;
+        state.mode = Mode::Vectors;
+        let (texts, right_edge) = render(&mut state, 640.0);
+        for expected in ["Vectors", "Spec", "Compare with", "None", "Judges only (skip the workflow role tier and its devices)"] {
+            assert!(texts.iter().any(|text| text == expected), "missing {expected:?}");
+        }
+        assert!(right_edge <= 640.0, "New run overflows: {right_edge}");
+    }
+
+    /// The older vectors run on screen, with the changes run beside it to compare with.
+    fn compare_state() -> State {
+        let mut state = vector_changes_state();
+        state.selected_run = Some(PathBuf::from("/nonexistent/artifacts/v2/before"));
+        state
+    }
+
+    #[test]
+    fn vectors_run_without_a_baseline_offers_a_comparison_and_shows_its_result() {
+        let mut state = compare_state();
+        let (texts, _) = render(&mut state, 900.0);
+        assert!(texts.iter().any(|text| text == "Compare with"));
+        assert!(texts.iter().any(|text| text == "Pick a vectors run"));
+        assert!(!texts.iter().any(|text| text.starts_with("Changes against")));
+
+        let before = PathBuf::from("/nonexistent/artifacts/v2/after");
+        let after = PathBuf::from("/nonexistent/artifacts/v2/before");
+        state.vector_diff = Some(VectorDiff { after: after.clone(), before: before.clone(), changes: None });
+        let (texts, _) = render(&mut state, 900.0);
+        assert!(texts.iter().any(|text| text == "Comparing the two runs."));
+
+        let stdout = r#"{"baseline": "vectors-20261021T090000Z", "items": [
+            {"section": "valid", "description": "a valid signed PSBT", "subject": "btclib",
+             "before": "disagree", "after": "agree", "reason": ""}],
+            "added": [], "removed": [], "persisting": [], "psbt_changed": []}"#;
+        state.finish_vector_diff(0, stdout, "");
+        for width in [640.0, 900.0] {
+            let (texts, right_edge) = render(&mut state, width);
+            for expected in ["Changes against vectors-20261021T090000Z", "Open the baseline run", "disagree → agree"] {
+                assert!(texts.iter().any(|text| text.contains(expected)), "missing {expected:?} at {width}");
+            }
+            assert!(right_edge <= width, "Comparison overflows at {width}: {right_edge}");
+        }
+
+        state.vector_diff = Some(VectorDiff { after, before, changes: None });
+        state.finish_vector_diff(2, "", "sp-interop: x.json is a gate report, not a vectors report\n");
+        let (texts, _) = render(&mut state, 900.0);
+        assert!(texts.iter().any(|text| text.contains("not a vectors report")));
+    }
+
+    #[test]
+    fn vectors_diff_arguments_follow_the_documented_cli() {
+        assert_eq!(
+            vectors_diff_arguments(Path::new("a/report.json"), Path::new("b/report.json")),
+            ["-m", "sp_interop.cli", "vectors-diff", "a/report.json", "b/report.json", "--json"]
+        );
     }
 
     const RULES: &str = "rules:\n  - id: caravan-rejects-finalized-psbt\n    class: judge-split\n    provider: \"*\"\n    role: finalize\n    reason: \"x\"\n    status: known\n    title: Caravan misreads a pubkey\n    detail: Signature bytes trip the point check.\n    reference: packages/caravan-psbt\n  - id: never-hit\n    class: judge-split\n    reason: \"y\"\n    status: known\n    title: A rule nothing matches\n    detail: Never seen.\n    reference: none\n";

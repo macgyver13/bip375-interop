@@ -82,6 +82,63 @@ impl Gap {
 pub struct Vectors {
     pub roles: BTreeMap<String, BTreeMap<String, Outcomes>>,
     pub judges: BTreeMap<String, Agreement>,
+    /// The `checkout@rev` the vectors came from, when the run was given a target.
+    pub source: Option<Revision>,
+    /// The bips revision the reference judge ran at, when it was pinned.
+    pub spec: Option<Revision>,
+    pub warnings: Vec<String>,
+    /// Present when the run was compared with a baseline vectors run.
+    pub changes: Option<Changes>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Revision {
+    pub target: String,
+    pub commit: String,
+}
+
+/// What moved between the baseline vectors run and this one, paired by vector description.
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Changes {
+    /// The baseline run's id.
+    pub baseline: String,
+    pub items: Vec<Change>,
+    pub added: Vec<VectorRef>,
+    pub removed: Vec<VectorRef>,
+    pub persisting: Vec<Persisting>,
+    pub psbt_changed: Vec<VectorRef>,
+}
+
+/// One judge (or workflow provider:role) whose status on one vector changed.
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Change {
+    pub section: String,
+    pub description: String,
+    pub subject: String,
+    pub before: String,
+    pub after: String,
+    pub reason: String,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct VectorRef {
+    pub section: String,
+    pub description: String,
+}
+
+/// A judge or provider:role on the wrong side of a vector in both runs.
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Persisting {
+    pub section: String,
+    pub description: String,
+    pub subject: String,
+    pub status: String,
+    pub reason: String,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -115,6 +172,10 @@ pub struct Checkout {
 #[serde(default)]
 pub struct Case {
     pub id: String,
+    /// "valid", "invalid" or "workflow" on vectors reports; empty elsewhere.
+    pub kind: String,
+    /// The vector's description on vectors reports; empty elsewhere.
+    pub description: String,
     /// A one-line human description of the case.
     pub label: String,
     pub seed: Value,
@@ -397,6 +458,24 @@ mod tests {
         let caravan = &vectors.judges["caravan"];
         assert_eq!((caravan.agree, caravan.disagree, caravan.not_comparable), (4, 2, 1));
         assert_eq!(vectors.judges["btclib"].not_applicable, 1);
+    }
+
+    #[test]
+    fn vectors_report_carries_source_spec_warnings_and_changes() {
+        let report = parse(include_str!("../tests/fixtures/report-vectors-changes.json")).unwrap();
+        let vectors = report.vectors.as_ref().unwrap();
+        assert_eq!(vectors.source.as_ref().unwrap().target, "bip375-test-generator@lptwtpov");
+        assert_eq!(vectors.spec.as_ref().unwrap().target, "bips@master@origin");
+        assert_eq!(vectors.warnings.len(), 1);
+        let changes = vectors.changes.as_ref().unwrap();
+        assert_eq!(changes.baseline, "vectors-20261020T210000Z");
+        assert_eq!(changes.items.len(), 4);
+        assert_eq!((changes.added.len(), changes.removed.len(), changes.persisting.len()), (1, 1, 1));
+        assert_eq!(changes.psbt_changed[0].section, "workflow");
+        assert_eq!((report.cases[0].kind.as_str(), report.cases[0].description.as_str()), ("valid", "a valid signed PSBT"));
+        // Older vectors reports have none of these.
+        let older = parse(VECTORS).unwrap();
+        assert!(older.vectors.as_ref().unwrap().changes.is_none());
     }
 
     #[test]

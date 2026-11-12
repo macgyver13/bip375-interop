@@ -1,0 +1,349 @@
+{
+  "schema": "sp-interop.report/1",
+  "run_id": "vectors-20261021T090000Z",
+  "mode": "vectors",
+  "started": "2026-10-21T09:00:00Z",
+  "finished": "2026-10-20T21:03:10Z",
+  "backend": "none",
+  "profile": null,
+  "checkouts": {
+    "btclib": {
+      "revision": "3f2a9c1d",
+      "dirty": false
+    }
+  },
+  "providers": {
+    "btclib": {
+      "installed": true,
+      "kit": true
+    },
+    "coldcard": {
+      "installed": true,
+      "kit": false
+    },
+    "spdk": {
+      "installed": false,
+      "kit": false
+    }
+  },
+  "cases": [
+    {
+      "id": "valid-00",
+      "seed": null,
+      "spec": null,
+      "kind": "valid",
+      "description": "a valid signed PSBT",
+      "task": "sign",
+      "expected": "accept",
+      "checks": null,
+      "status": "clean",
+      "hops": [
+        {
+          "n": 1,
+          "role": "judge",
+          "operation": "judge",
+          "provider": null,
+          "stage": "sign",
+          "status": "ok",
+          "artifact": null,
+          "invariants": {
+            "ok": true,
+            "failures": []
+          },
+          "votes": [
+            {
+              "judge": "btclib",
+              "verdict": "accept",
+              "reason": "",
+              "agreement": "agree"
+            },
+            {
+              "judge": "caravan",
+              "verdict": "accept",
+              "reason": "",
+              "agreement": "agree"
+            },
+            {
+              "judge": "embit",
+              "verdict": "n/a",
+              "reason": "not applicable to sign",
+              "agreement": "n/a"
+            }
+          ]
+        }
+      ],
+      "final": null,
+      "findings": []
+    },
+    {
+      "id": "invalid-01",
+      "seed": null,
+      "spec": null,
+      "kind": "invalid",
+      "description": "a signature over the wrong sighash",
+      "task": "sign",
+      "expected": "reject",
+      "checks": [
+        "sighash"
+      ],
+      "status": "finding",
+      "hops": [
+        {
+          "n": 1,
+          "role": "judge",
+          "operation": "judge",
+          "provider": null,
+          "stage": "sign",
+          "status": "ok",
+          "artifact": null,
+          "invariants": {
+            "ok": true,
+            "failures": []
+          },
+          "votes": [
+            {
+              "judge": "btclib",
+              "verdict": "reject",
+              "reason": "sighash mismatch",
+              "agreement": "agree"
+            },
+            {
+              "judge": "caravan",
+              "verdict": "accept",
+              "reason": "",
+              "agreement": "disagree"
+            },
+            {
+              "judge": "embit",
+              "verdict": "n/a",
+              "reason": "",
+              "agreement": "n/a"
+            }
+          ]
+        }
+      ],
+      "final": null,
+      "findings": [
+        {
+          "class": "judge-split",
+          "provider": "caravan",
+          "role": "judge",
+          "hop": 1,
+          "reason": "invalid-01: caravan accepts a wrong sighash",
+          "rule": "caravan-sighash-known"
+        }
+      ]
+    },
+    {
+      "id": "wf1-s1",
+      "seed": null,
+      "spec": null,
+      "kind": "workflow",
+      "description": "create the PSBT",
+      "task": "create",
+      "covered_by": null,
+      "status": "finding",
+      "hops": [
+        {
+          "n": 1,
+          "role": "create",
+          "operation": "sp-create",
+          "provider": "btclib",
+          "status": "ok",
+          "result": "pass",
+          "reason": null,
+          "differences": [],
+          "artifact": null,
+          "invariants": {
+            "ok": true,
+            "failures": []
+          },
+          "votes": []
+        },
+        {
+          "n": 2,
+          "role": "create",
+          "operation": "sp-create",
+          "provider": "coldcard",
+          "status": "error",
+          "result": "fail",
+          "reason": "no response within 30s",
+          "differences": [],
+          "artifact": null,
+          "invariants": {
+            "ok": true,
+            "failures": []
+          },
+          "votes": []
+        }
+      ],
+      "final": null,
+      "findings": [
+        {
+          "class": "provider-error",
+          "provider": "coldcard",
+          "role": "create",
+          "hop": 2,
+          "reason": "wf1-s1: no response within 30s",
+          "rule": null
+        }
+      ]
+    },
+    {
+      "id": "wf1-s2",
+      "seed": null,
+      "spec": null,
+      "kind": "workflow",
+      "description": "contribute the inputs",
+      "task": "contribute",
+      "covered_by": null,
+      "status": "clean",
+      "hops": [],
+      "final": null,
+      "findings": []
+    }
+  ],
+  "coverage": {
+    "gaps": [
+      {
+        "provider": "spdk",
+        "reason": "checkout spdk is not present",
+        "would_add": 2
+      }
+    ]
+  },
+  "summary": {
+    "cases": 4,
+    "clean": 2,
+    "known": 1,
+    "unmatched": 1,
+    "errors": 0
+  },
+  "exit_code": 1,
+  "vectors": {
+    "path": "bip-0375/bip375_test_vectors.json",
+    "version": "0.1",
+    "roles": {
+      "btclib": {
+        "create": {
+          "pass": 2,
+          "differs": 0,
+          "fail": 0,
+          "unsupported": 0
+        },
+        "sign": {
+          "pass": 3,
+          "differs": 1,
+          "fail": 0,
+          "unsupported": 0
+        }
+      },
+      "coldcard": {
+        "create": {
+          "pass": 0,
+          "differs": 0,
+          "fail": 1,
+          "unsupported": 1
+        },
+        "sign": {
+          "pass": 2,
+          "differs": 0,
+          "fail": 0,
+          "unsupported": 2
+        }
+      }
+    },
+    "judges": {
+      "btclib": {
+        "agree": 6,
+        "disagree": 0,
+        "n/a": 1,
+        "not comparable": 0,
+        "error": 0
+      },
+      "caravan": {
+        "agree": 5,
+        "disagree": 1,
+        "n/a": 0,
+        "not comparable": 1,
+        "error": 0
+      }
+    },
+    "source": {
+      "target": "bip375-test-generator@lptwtpov",
+      "commit": "2063165300000000000000000000000000000000"
+    },
+    "spec": {
+      "target": "bips@master@origin",
+      "commit": "99e21c8100000000000000000000000000000000"
+    },
+    "warnings": [
+      "bip375-test-generator@lptwtpov: changes the generator but not bip375_test_vectors.json; the vectors may be stale (run `just gen`)"
+    ],
+    "changes": {
+      "baseline": "vectors-20261020T210000Z",
+      "items": [
+        {
+          "section": "invalid",
+          "description": "a signature over the wrong sighash",
+          "subject": "caravan",
+          "before": "disagree",
+          "after": "agree",
+          "reason": ""
+        },
+        {
+          "section": "valid",
+          "description": "a valid signed PSBT",
+          "subject": "btclib",
+          "before": "agree",
+          "after": "disagree",
+          "reason": "btclib rejects the label"
+        },
+        {
+          "section": "valid",
+          "description": "a valid signed PSBT",
+          "subject": "embit",
+          "before": "agree",
+          "after": "error",
+          "reason": "Traceback\nImportError: nope"
+        },
+        {
+          "section": "invalid",
+          "description": "a brand new vector",
+          "subject": "btclib",
+          "before": "missing",
+          "after": "agree",
+          "reason": ""
+        }
+      ],
+      "added": [
+        {
+          "section": "invalid",
+          "description": "a brand new vector"
+        }
+      ],
+      "removed": [
+        {
+          "section": "valid",
+          "description": "an old vector"
+        }
+      ],
+      "persisting": [
+        {
+          "section": "invalid",
+          "description": "a signature over the wrong sighash",
+          "subject": "spdk",
+          "status": "disagree",
+          "reason": "finalized and extracted by rust-psbt"
+        }
+      ],
+      "psbt_changed": [
+        {
+          "section": "workflow",
+          "description": "create the PSBT"
+        }
+      ]
+    }
+  },
+  "mode_label": "BIP-375 vectors \u00b7 bip375-test-generator@lptwtpov"
+}
