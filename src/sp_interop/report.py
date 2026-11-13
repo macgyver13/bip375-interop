@@ -159,14 +159,20 @@ def _causes(entries: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
         rule = by_id.get(item["rule"]) if item.get("rule") else None
         text = _normalize(item["reason"], case["id"])
         dissenter, verb = _dissent(text)
-        key = item["rule"] if item.get("rule") else (
-            f"{item['class']}|{dissenter or item['provider']}|{text}")
+        if item.get("rule"):
+            key = item["rule"]
+        elif dissenter and item["role"] == "judge":
+            # A vector judge's reason carries per-vector detail and the judges that voted:
+            # group by who dissents, which way, and on which kind of vector.
+            key = f"{item['class']}|{dissenter}|{verb}|{case.get('kind')}"
+        else:
+            key = f"{item['class']}|{dissenter or item['provider']}|{text[:80]}"
         group = groups.get(key)
         if group is None:
             group = groups[key] = {
                 "key": key, "status": rule.status if rule else ("known" if item.get("rule") else "new"),
                 "stops_cases": False, "rule": item.get("rule") or None,
-                "title": _title(rule, item, dissenter, verb),
+                "title": _title(rule, item, dissenter, verb, case.get("kind")),
                 "detail": (rule.detail if rule and rule.detail else text),
                 "cases": [], "findings": 0, "where": Counter(),
             }
@@ -184,9 +190,14 @@ def _causes(entries: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
     return causes
 
 
-def _title(rule: Rule | None, item: Mapping[str, Any], dissenter: str | None, verb: str | None) -> str:
+def _title(rule: Rule | None, item: Mapping[str, Any], dissenter: str | None, verb: str | None,
+           kind: str | None = None) -> str:
     if rule is not None:
         return rule.title or rule.id.replace("-", " ")
+    if dissenter and item["role"] == "judge":
+        if kind in ("valid", "invalid"):
+            return f"{dissenter} {verb} {kind} vectors"
+        return f"{dissenter} {verb} where the other judges {'reject' if verb == 'accepts' else 'accept'}"
     if dissenter:
         return f"{dissenter} {verb} {item['provider']} {item['role']} output"
     return f"{item['provider']} {item['class']} at {item['role']}"
@@ -194,8 +205,7 @@ def _title(rule: Rule | None, item: Mapping[str, Any], dissenter: str | None, ve
 
 def _normalize(reason: str, case_id: str) -> str:
     text = reason[len(case_id) + 2:] if reason.startswith(case_id + ": ") else reason
-    text = re.sub(r"\b(input|output) \d+", r"\1 N", text)
-    return text[:80]
+    return re.sub(r"\b(input|output) \d+", r"\1 N", text)
 
 
 def _dissent(text: str) -> tuple[str | None, str | None]:

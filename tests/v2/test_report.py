@@ -132,6 +132,27 @@ def test_overview_buckets_verdict_and_ground_truth():
     }
 
 
+def test_vector_judge_causes_group_by_dissenter_and_vector_kind():
+    def vector(n, kind, reason):
+        case = _case(f"vector-{kind}-{n}", "finding", [_hop(1, "judge", None)],
+                     [_finding("judge-split", "caravan", "judge", f"vector-{kind}-{n}: {reason}")])
+        return {**case, "kind": kind}
+    long_detail = "caravan accepts (caravan: PsbtV2 accepted the PSBT after a long explanation of why)"
+    cases = [
+        vector(1, "invalid", f"{long_detail}; bip375-reference, btclib, embit reject"),
+        vector(2, "invalid", f"{long_detail}; bip375-reference, spdk reject"),
+        vector(3, "valid", "caravan rejects (bad); bip375-reference accept"),
+    ]
+    causes = build_report(
+        run_id="r", mode="vectors", started="s", finished="f", backend="offline", profile=None,
+        checkouts={}, providers={}, cases=cases, exit_code=1, rules=RULES)["overview"]["causes"]
+    assert [(c["title"], c["cases"]) for c in causes] == [
+        ("caravan accepts invalid vectors", ["vector-invalid-1", "vector-invalid-2"]),
+        ("caravan rejects valid vectors", ["vector-valid-3"]),
+    ]
+    assert causes[0]["detail"] == f"{long_detail}; bip375-reference, btclib, embit reject"
+
+
 def test_overview_groups_causes_and_orders_new_first():
     causes = _overview_report()["overview"]["causes"]
     assert [c["status"] for c in causes] == ["new", "known", "upstream-reported"]
