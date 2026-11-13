@@ -59,8 +59,8 @@ sp-interop fuzz --seed 7 --budget 10m
 sp-interop vector-impact bips@A bips@B   # what changes between two vector revisions
 ```
 
-The desktop app's **v2 runs** view starts these runs and reads their reports. See
-[docs/gui_runbook.md](docs/gui_runbook.md#v2-runs) for the screens,
+The desktop app's **Provider runs** view starts these runs and reads their reports. See
+[docs/gui_runbook.md](docs/gui_runbook.md#provider-runs) for the screens,
 [docs/interop-v2-design.md](docs/interop-v2-design.md) for the provider contract and
 report format, [docs/interop-v2-plan.md](docs/interop-v2-plan.md) for status and open
 items, and [docs/vector-impact-plan.md](docs/vector-impact-plan.md) for the vector

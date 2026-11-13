@@ -1,3 +1,37 @@
+# GUI guide
+
+The desktop app has three functions, chosen in the header. Only one run goes at a time: while a run is in progress the header stays on its view, since runs share the simulators, QEMU and regtest.
+
+| Question | Use | Checkouts |
+|---|---|---|
+| Did a code change break a scenario that passed at the pinned baseline? Does the full release gate pass? | Regression checks | The selected profile |
+| Can one coordinator take one scenario from creation to an extracted transaction that the independent validators accept? | Coordinator roundtrip | The selected profile |
+| Do the providers agree with each other and with the BIP-375 vectors, role by role? Which known rule explains each disagreement? | Provider runs | Always `interop.yaml` (Live development) |
+
+### Gates
+
+Regression checks and the Coordinator roundtrip each choose a gate from the profile, and each screen shows the gate a click will run.
+
+| Function | Profile | Changed code | Gate |
+|---|---|---|---|
+| Regression checks | BIP-375 + MuSig2 baseline (or its fetched variant) | harness | `check --release`: every scenario with the independent validators and Interop Lab, then both MuSig2 regtest legs |
+| Regression checks | any other combination | any | `check --exhaustive`: matching scenarios with the independent validators, no Interop Lab, no MuSig2 legs |
+| Coordinator roundtrip | either baseline (or a fetched variant) | | `run-coordinator --release`: checks the profile's `interop.lock`, runs Interop Lab on BIP-375 snapshots, requires evidence scope |
+| Coordinator roundtrip | Live development | | `run-coordinator` without `--release`: the roundtrip and independent validators, no release gate |
+
+The two differ because the Regression release gate includes the MuSig2 regtest legs, which only the MuSig2 baseline pins, while a coordinator release only needs a pinned profile with an `interop.lock`.
+
+## Regression checks
+
+Choose a profile and the code that changed (**harness** means all scenarios), then:
+
+- **1. Check setup** runs `doctor`, and on Live development also `compare --baseline-lock LOCK` against the chosen baseline.
+- **Compare with baseline** (Live development) runs `compare --baseline-lock LOCK` on its own. On Live development, Preview and Verify also pass `--baseline-lock LOCK`.
+- **Fetch pinned sources** runs `fetch --in-place` (original baseline profiles only).
+- **2. Preview cases** runs `check --project P --dry-run` with the gate from the table above.
+- **3. Verify now** runs `check --project P --progress-json` with that gate.
+- **Preview pin changes** and **Update pins** run `pin --dry-run` and `pin`.
+
 ```mermaid
 flowchart TD
     A["Choose a profile and Changed code"] --> B{"What do you want to check?"}
@@ -30,13 +64,13 @@ Select **Coordinator roundtrip** and the run profile, then:
 3. **Run full roundtrip** creates the PSBT from the authoritative scenario, completes the signer/coordinator lifecycle, finalizes and extracts the transaction, and runs the independent validators. On the baseline profiles it runs as a release, which also checks the profile's `interop.lock`. Stage status and failure reasons remain visible even if the command fails.
 4. Review **Execution** and **Evidence scope** separately. A completed roundtrip does not promote `interop-only` or `not-evidence` to evidence. A failed release stage reports failed execution and its failed stage, even when transaction extraction already succeeded. Extracted artifacts remain available; `not-evidence` remains `not-evidence`. Open the signed PSBT, finalized PSBT, raw transaction, or run manifest when those artifacts are returned.
 
-Changing the profile clears the coordinator catalog and setup result. Changing the case or the uncommitted-checkout option clears setup readiness and the previous roundtrip result. Run setup again before starting another selection. Regression checks retain their existing profile/project workflow.
+Changing the profile clears the coordinator catalog and setup result. Changing the case or the uncommitted-checkout option clears setup readiness and the previous roundtrip result. Run setup again before starting another selection. Regression checks keep their own profile and Changed code selection.
 
 The GUI uses `coordinator-list`, `coordinator-setup SCENARIO`, and `run-coordinator SCENARIO --progress-json` (with `--release` on the baseline profiles) through the existing Python CLI bridge. A missing command or an empty catalog leaves the run disabled. Native coordinator manifests come from Python; the GUI has no scan-key or manifest text fields. Imported external fixtures continue to use the CLI `run --psbt` workflow.
 
-## v2 runs
+## Provider runs
 
-Select **v2 runs** for five screens: **Providers**, **New run**, **Runs**, **History** and **Rules**. The usual path is one run at a time, with no tab changes:
+Select **Provider runs** for five screens. They always use the checkouts in `interop.yaml`, whatever profile the other two functions have selected: **Providers**, **New run**, **Runs**, **History** and **Rules**. The usual path is one run at a time, with no tab changes:
 
 | Step | Screen | Result |
 |---|---|---|

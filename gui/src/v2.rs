@@ -524,6 +524,11 @@ impl State {
         });
     }
 
+    /// True while a provider command runs; the header stays on this view until it ends.
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     fn receive(&mut self, root: &Path) {
         let Some(job) = &self.job else {
             return;

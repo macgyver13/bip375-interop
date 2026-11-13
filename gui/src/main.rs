@@ -451,7 +451,7 @@ impl App {
                 }
                 self.message = if code == 0 {
                     "Coordinator roundtrip finished. Review the evidence scope and artifacts below.".into()
-                } else if summary["status"] == "completed" {
+                } else if summary["status"] == "completed" && coordinator_release(PROFILES[self.profile].1) {
                     "Roundtrip completed; the full release gate was not satisfied.".into()
                 } else {
                     "Coordinator roundtrip failed. Review the recorded stages and artifacts below.".into()
@@ -479,7 +479,7 @@ impl App {
 
     fn coordinator_ui(&mut self, ui: &mut egui::Ui, missing_profile: bool) {
         ui.heading("Coordinator PSBT roundtrip");
-        ui.label("Create from the scenario, complete signer rounds, resolve outputs, finalize and extract, then run independent release checks.");
+        ui.label("Create from the scenario, complete signer rounds, resolve outputs, finalize and extract, then run the independent validators.");
         let idle = self.running.is_none() && !missing_profile;
         ui.add_enabled_ui(idle, |ui| {
             if ui.button("1. List coordinator cases").clicked() {
@@ -515,6 +515,11 @@ impl App {
             }
             self.setup_guide_link(ui);
         });
+        ui.small(if coordinator_release(PROFILES[self.profile].1) {
+            "Runs as a release (run-coordinator --release): checks this profile's interop.lock, runs Interop Lab on the BIP-375 snapshots, and requires evidence scope."
+        } else {
+            "Development run (no --release): the roundtrip and independent validators run, without Interop Lab or the release gate. Pick a baseline profile for a release run."
+        });
         if let Some(setup) = &self.coordinator.setup {
             ui.label(if self.coordinator.ready() { "Setup: ready" } else { "Setup: blocked" });
             ui.label(format!("Checked coordinator: {}   Extractor: {}", setup["coordinator"].as_str().unwrap_or("?"), setup["extractor"].as_str().unwrap_or("?")));
@@ -532,7 +537,13 @@ impl App {
                 let status = self.coordinator.summary.as_ref().and_then(|summary| summary["status"].as_str())
                     .unwrap_or(if code == 0 { "completed" } else { "failed" });
                 ui.label(format!("Execution: {status}"));
-                if code != 0 { ui.label(format!("Release gate: not satisfied (exit {code})")); }
+                if code != 0 {
+                    ui.label(if coordinator_release(PROFILES[self.profile].1) {
+                        format!("Release gate: not satisfied (exit {code})")
+                    } else {
+                        format!("Roundtrip failed (exit {code})")
+                    });
+                }
             }
             if let Some(error) = &self.coordinator.error {
                 ui.colored_label(egui::Color32::RED, error);
@@ -844,6 +855,11 @@ fn cli_path(
     std::env::join_paths(paths).map_err(|error| error.to_string())
 }
 
+/// Release mode needs the interop.lock that only the pinned profiles have.
+fn coordinator_release(config: &str) -> bool {
+    config.starts_with("baseline/") || config.starts_with("baseline-musig2/")
+}
+
 fn check_mode(config: &str, project: &str) -> &'static str {
     if project == "harness" && config.starts_with("baseline-musig2/") {
         "--release"
@@ -936,10 +952,7 @@ fn cli_arguments(config: &str, project: &str, allow_dirty: bool, action: Action,
         Action::CoordinatorSetup => args.extend(["coordinator-setup", scenario.unwrap()]),
         Action::CoordinatorRun => {
             args.extend(["run-coordinator", scenario.unwrap(), "--progress-json"]);
-            // Release mode needs the interop.lock that only the pinned profiles have.
-            if config.starts_with("baseline/") || config.starts_with("baseline-musig2/") {
-                args.push("--release");
-            }
+            if coordinator_release(config) { args.push("--release"); }
         }
     }
     args.into_iter().map(str::to_string).collect()
@@ -958,7 +971,9 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("BIP-375 interoperability");
-            ui.add_enabled_ui(self.running.is_none(), |ui| {
+            // One job at a time across all views: runs share the simulators, QEMU and regtest.
+            let busy = self.running.is_some() || self.v2.busy();
+            ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal(|ui| {
                     if ui.selectable_label(!self.coordinator_view && !self.v2_view, "Regression checks").clicked() {
                         self.coordinator_view = false;
@@ -968,16 +983,16 @@ impl eframe::App for App {
                         self.coordinator_view = true;
                         self.v2_view = false;
                     }
-                    if ui.selectable_label(self.v2_view, "v2 runs").clicked() {
+                    if ui.selectable_label(self.v2_view, "Provider runs").clicked() {
                         self.v2_view = true;
                         self.coordinator_view = false;
                     }
-                });
+                }).response.on_disabled_hover_text("A run is in progress. Wait for it to finish before switching views.");
             });
-            ui.label(if self.v2_view { "Browse v2 case runs and run a case file." } else if self.coordinator_view { "Choose a coordinator case and verify its full PSBT roundtrip." } else { "Choose what changed, review coverage, and see why a case needs attention." });
+            ui.label(if self.v2_view { "Run providers role by role against each other and the BIP-375 vectors, and explain each disagreement. Uses the checkouts in interop.yaml." } else if self.coordinator_view { "Choose a coordinator case and verify its full PSBT roundtrip." } else { "Choose what changed, review coverage, and see why a case needs attention." });
             ui.separator();
             if self.v2_view {
-                if v2::show(ui, &mut self.v2, &self.root) {
+                if v2::show(ui, &mut self.v2, &self.root) && !self.v2.busy() {
                     self.v2_view = false;
                     self.select_profile(LIVE_PROFILE);
                 }
@@ -1016,10 +1031,10 @@ impl eframe::App for App {
             }
             });
             if !self.coordinator_view {
-                ui.label(if (self.profile == 1 || self.profile == 4) && self.project == 0 {
-                    "Full verification runs BIP-375/BIP-376 with Caravan, SPDK, btclib, and Interop Lab, then both MuSig2 regtest legs."
+                ui.label(if check_mode(PROFILES[self.profile].1, PROJECTS[self.project]) == "--release" {
+                    "Full release gate (check --release): BIP-375/BIP-376 with Caravan, SPDK, btclib and Interop Lab, then both MuSig2 regtest legs."
                 } else {
-                    "This selection runs matching scenarios with independent validators. Use the MuSig2 baseline and all code for the full gate."
+                    "All validators (check --exhaustive): matching scenarios with the independent validators, without Interop Lab or the MuSig2 legs. For the full release gate, pick the MuSig2 baseline with Changed code = harness."
                 });
             }
             let missing_live_profile = self.profile == LIVE_PROFILE && !self.root.join("interop.yaml").is_file();
@@ -1410,6 +1425,44 @@ exit 1
             assert!(right_edge <= width, "Coordinator view overflows at {width}: {right_edge}");
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn coordinator_view_says_release_only_on_baseline_profiles() {
+        fn text(shape: &eframe::egui::epaint::Shape, texts: &mut Vec<String>) {
+            match shape {
+                eframe::egui::epaint::Shape::Text(item) => texts.push(item.galley.text().to_owned()),
+                eframe::egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes { text(shape, texts); }
+                }
+                _ => {}
+            }
+        }
+        let failed = json!({"status": "failed", "failed_stage": "validators", "stages": []}).to_string();
+        for (profile, release) in [(0, true), (super::LIVE_PROFILE, false)] {
+            let mut app = coordinator_app();
+            app.profile = profile;
+            app.finish(Action::CoordinatorRun, 1, &failed, "");
+            let context = eframe::egui::Context::default();
+            let output = context.run_ui(eframe::egui::RawInput::default(), |root_ui| {
+                eframe::egui::CentralPanel::default().show(root_ui, |ui| app.coordinator_ui(ui, false));
+            });
+            let mut texts = Vec::new();
+            for shape in &output.shapes { text(&shape.shape, &mut texts); }
+            let has = |prefix: &str| texts.iter().any(|text| text.starts_with(prefix));
+            assert_eq!(has("Release gate: not satisfied"), release, "profile {profile}");
+            assert_eq!(has("Roundtrip failed (exit 1)"), !release, "profile {profile}");
+            assert_eq!(has("Runs as a release"), release, "profile {profile}");
+            assert_eq!(has("Development run"), !release, "profile {profile}");
+        }
+    }
+
+    #[test]
+    fn completed_roundtrip_on_live_does_not_blame_the_release_gate() {
+        let mut app = coordinator_app();
+        app.profile = super::LIVE_PROFILE;
+        app.finish(Action::CoordinatorRun, 1, &json!({"status": "completed", "stages": []}).to_string(), "");
+        assert!(!app.message.contains("release"));
     }
 
     #[test]
