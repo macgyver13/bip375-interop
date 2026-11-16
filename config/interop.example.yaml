@@ -31,3 +31,6 @@ checkouts:
   bip375-reference:
     path: ~/src/bips
     revision: null
+  krux:
+    path: ~/src/krux
+    revision: null

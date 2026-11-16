@@ -33,3 +33,6 @@ checkouts:
   sparrow:
     path: ~/work/interop/baseline/sparrow
     revision: null
+  krux:
+    path: ~/work/interop/baseline/krux
+    revision: null
