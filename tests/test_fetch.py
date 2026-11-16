@@ -116,6 +116,26 @@ def test_fetch_inits_only_listed_submodules_with_url_overrides(tmp_path: Path):
     assert not (dest / "external/skipped/s").exists()
 
 
+def test_fetch_url_override_finds_a_submodule_named_apart_from_its_path(tmp_path: Path):
+    lib = tmp_path / "lib"
+    _repo(lib, {"l": "lib"})
+    top = tmp_path / "top"
+    _repo(top, {"t": "t"})
+    _git(top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "embit",
+         f"file://{lib}", "vendor/embit")
+    # Relative to the owner, as krux's is: unresolvable from a fetched clone.
+    _git(top, "config", "-f", ".gitmodules", "submodule.embit.url", "../../owner/embit")
+    _git(top, "commit", "-q", "-am", "sub")
+    rev = _git(top, "rev-parse", "HEAD")
+    _, args = _profile(tmp_path, {"krux": rev}, {"krux": {
+        "url": f"file://{top}", "urls": {"vendor/embit": f"file://{lib}"}, "submodules": ["vendor/embit"],
+    }})
+
+    assert main(args) == 0
+
+    assert (tmp_path / ".checkouts" / f"krux@{rev[:12]}" / "vendor/embit/l").read_text() == "lib"
+
+
 def test_fetch_needs_a_source_for_every_checkout(tmp_path: Path, capsys):
     rev = _repo(tmp_path / "upstream", {"f": "x"})
     _, args = _profile(tmp_path, {"embit": rev, "jade": rev}, {"embit": f"file://{tmp_path / 'upstream'}"})

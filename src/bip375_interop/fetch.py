@@ -45,6 +45,16 @@ def load_sources(path: Path) -> dict[str, dict[str, Any]]:
     }
 
 
+def _submodule_name(repo: Path, path: str) -> str:
+    """The .gitmodules name of the submodule at ``path``, which need not be the path (krux)."""
+
+    for line in _git(repo, "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$").splitlines():
+        key, _, value = line.partition(" ")
+        if value == path:
+            return key[len("submodule."):-len(".path")]
+    return path
+
+
 def _init_submodules(repo: Path, source: dict[str, Any]) -> None:
     overrides = source.get("urls", {})
     wanted = source.get("submodules", [])
@@ -61,7 +71,7 @@ def _init_submodules(repo: Path, source: dict[str, Any]) -> None:
         rel = path[len(owner) + 1:] if owner else path
         where = repo / owner if owner else repo
         if path in overrides:
-            _git(where, "config", f"submodule.{rel}.url", overrides[path])
+            _git(where, "config", f"submodule.{_submodule_name(where, rel)}.url", overrides[path])
         _git(where, "submodule", "update", "-q", "--init", "--depth", "1", rel)
         done.append(path)
 
