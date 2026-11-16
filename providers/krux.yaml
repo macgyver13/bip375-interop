@@ -1,0 +1,14 @@
+# Sole owner only: Krux signs a send only when every eligible input is its own, and
+# one script type per transaction. The worker runs Krux's code in its own process.
+id: krux
+name: Krux (headless signer)
+kind: device
+kit: false
+checkout: krux
+launch:
+  python: harness
+  module: sp_interop.providers.krux
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
+requires: [src/krux/psbt.py, vendor/embit/src/embit/silent_payments/psbt.py]
+roles: [contribute, resolve, sign]
+features: [global-share, sighash-default, resolve-signs]

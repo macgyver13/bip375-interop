@@ -43,6 +43,7 @@ Per-backend prerequisites (full list in [docs/runbook.md](docs/runbook.md#prereq
 | spdk | `cargo build --release` in this repo's `spdk-cli/` |
 | btclib | `bip375-interop build btclib` (a venv inside the btclib-wallet checkout) |
 | silent-pay | `cargo`, plus `bitcoind` and `bitcoin-cli` for the MuSig2-SP regtest legs |
+| krux | the `vendor/embit` submodule only; `sp-interop` runs its signer headless in a separate process (sole owner, global share) |
 
 ## Interop v2
 
