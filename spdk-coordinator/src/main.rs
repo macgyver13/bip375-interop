@@ -141,7 +141,7 @@ fn create(manifest_path: &str, output_path: &str) -> Result<()> {
                 (Vec::new(), derivation.key_source()?),
             );
         }
-        constructor = constructor.input(input);
+        constructor = constructor.input(input)?;
     }
 
     for recipient in &cfg.recipients {
@@ -172,7 +172,7 @@ fn create(manifest_path: &str, output_path: &str) -> Result<()> {
     }
 
     // Export before share generation or resolution, retaining modifiable flags 03.
-    let psbt = constructor.psbt()?;
+    let psbt = constructor.psbt();
     fs::write(output_path, psbt.serialize()).with_context(|| format!("write {output_path}"))?;
     Ok(())
 }
@@ -192,7 +192,7 @@ fn resolve(config_path: &str, psbt_path: &str, output_path: &str) -> Result<()> 
     let client = build_client(&cfg.scan_sk_hex, &cfg.spend_pubkey_hex, network)?;
 
     let bytes = fs::read(psbt_path).with_context(|| format!("read {psbt_path}"))?;
-    let psbt = psbt_v2::Psbt::deserialize(&bytes).context("deserialize PSBT")?;
+    let psbt = psbt_v2::Psbt::deserialize_unresolved(&bytes).context("deserialize PSBT")?;
 
     if psbt
         .outputs
@@ -238,7 +238,7 @@ fn finalize(config_path: &str, psbt_path: &str, output_path: &str) -> Result<()>
     let client = build_client(&cfg.scan_sk_hex, &cfg.spend_pubkey_hex, network)?;
 
     let bytes = fs::read(psbt_path).with_context(|| format!("read {psbt_path}"))?;
-    let psbt = psbt_v2::Psbt::deserialize(&bytes).context("deserialize PSBT")?;
+    let psbt = psbt_v2::Psbt::deserialize_unresolved(&bytes).context("deserialize PSBT")?;
 
     let finalized_psbt = client
         .finalize_inputs(psbt)
@@ -361,8 +361,8 @@ mod tests {
                 config.path().to_str().unwrap(),
                 created.path().to_str().unwrap(),
             )?;
-            let mut psbt = psbt_v2::Psbt::deserialize(&fs::read(created.path())?)?;
-            assert_eq!(psbt.global.tx_modifiable_flags, 3);
+            let mut psbt = psbt_v2::Psbt::deserialize_unresolved(&fs::read(created.path())?)?;
+            assert_eq!(psbt.global.tx_modifiable_flags, psbt_v2::TxModifiableFlags(3));
             assert_eq!(psbt.outputs.len(), 2);
             assert_eq!(psbt.outputs[0].script_pubkey, script);
             assert_eq!(psbt.outputs[1].amount, Amount::from_sat(40000));
@@ -416,15 +416,24 @@ mod tests {
                 resolved.path().to_str().unwrap(),
             )?;
             let psbt = psbt_v2::Psbt::deserialize(&fs::read(resolved.path())?)?;
-            assert_eq!(psbt.global.tx_modifiable_flags, 0);
-            let signer = psbt_v2::Signer::new(psbt)?;
-            let (signed, keys) = if purpose == 84 {
-                signer.sign(&root, &secp)
-            } else {
-                signer.sign(&output_key, &secp)
-            }
-            .map_err(|error| anyhow::anyhow!("signing failed: {error:?}"))?;
-            assert!(!keys[&0].is_empty());
+            assert_eq!(psbt.global.tx_modifiable_flags, psbt_v2::TxModifiableFlags(0));
+            let mut signer = psbt_v2::Signer::new(psbt);
+            let verifier = psbt::signer::SpOutputVerifier { secp: &secp };
+            let sigs = signer
+                .session(&verifier, &[0], |mut session| {
+                    // The test built these inputs itself; P2WPKH carries no non_witness_utxo.
+                    let inputs = session.assume_checked_inputs().map_err(|errors| {
+                        anyhow::anyhow!("signing failed: {errors:?}")
+                    })?;
+                    Ok::<_, anyhow::Error>(if purpose == 84 {
+                        session.get_all(&inputs, &root, &secp)
+                    } else {
+                        session.get_all(&inputs, &output_key, &secp)
+                    })
+                })
+                .map_err(|error| anyhow::anyhow!("signing failed: {error:?}"))??;
+            assert!(!sigs[0].is_empty());
+            let signed = signer.apply(sigs)?.psbt();
             fs::write(resolved.path(), signed.serialize())?;
             finalize(
                 config.path().to_str().unwrap(),

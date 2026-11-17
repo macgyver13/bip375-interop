@@ -15,11 +15,11 @@ path = "src/main.rs"
 # cryptography stays in spdk, same split as caravan_validate.cjs (in-repo
 # script) vs. Caravan's checkout. spdk pins rust-psbt by rev itself, and
 # Cargo.lock (committed) fixes the rest.
-psbt = { git = "https://github.com/macgyver13/spdk.git", rev = "7df4615a63d87b1f6fab43390c92d2cbbad1a31a" }
-psbt-v2 = { git = "https://gitea.bitcoin.ninja/macgyver/rust-psbt.git", rev = "b1728695eedf84060000b693b464630ec95c920c", features = ["miniscript"] }
+psbt = { git = "https://github.com/macgyver13/spdk.git", rev = "b8906b6c1d27d34e7a2d114a8528dca3aac05420" }
+psbt-v2 = { git = "https://gitea.bitcoin.ninja/macgyver/rust-psbt.git", tag = "musig2-master419", features = ["miniscript", "musig"] }
 # Receiver-side BIP-352 scanning for the `scan` subcommand: same spdk commit
 # as `psbt` above, which already pulls this crate in transitively.
-silentpayments = { git = "https://github.com/macgyver13/spdk.git", rev = "7df4615a63d87b1f6fab43390c92d2cbbad1a31a" }
+silentpayments = { git = "https://github.com/macgyver13/spdk.git", rev = "b8906b6c1d27d34e7a2d114a8528dca3aac05420" }
 bitcoin = { version = "0.32.8", features = ["serde", "rand-std", "base64"] }
 secp256k1 = "0.29.0"
 hex = "0.4.3"

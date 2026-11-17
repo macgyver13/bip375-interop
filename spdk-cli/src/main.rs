@@ -28,7 +28,7 @@ use std::fs;
 use std::io::Read;
 
 use psbt::extractor::SpExtractorExt;
-use psbt_v2::{Extractor, Finalizer, Psbt};
+use psbt_v2::{Finalizer, Psbt};
 use secp256k1::Secp256k1;
 use silentpayments::receiving::{Label, Receiver};
 
@@ -38,21 +38,24 @@ fn process_one(path: &str, outputs: Option<(&str, &str)>) -> Result<(), String> 
     let bytes = fs::read(path).map_err(|err| format!("read: {err}"))?;
     let psbt = Psbt::deserialize(&bytes).map_err(|err| format!("deserialize: {err}"))?;
     let musig2 = is_musig2(&psbt);
+    // finalize() also runs the interpreter check on every finalized input.
     let finalized = Finalizer::new(psbt)
         .map_err(|err| format!("finalize: {err}"))?
         .finalize(&secp)
-        .map_err(|err| format!("finalize: {err}"))?;
-    finalized
-        .interpreter_check(&secp)
-        .map_err(|err| format!("interpreter_check: {err}"))?;
+        .map_err(|errors| {
+            let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            format!("finalize: {}", errors.join("; "))
+        })?;
     let finalized_bytes = finalized.serialize();
     let tx = if musig2 {
-        Extractor::new(finalized)
+        finalized
+            .extractor(&SkipSpOutputCheck)
             .map_err(|err| format!("extract_tx: {err}"))?
-            .extract_tx()
+            .extract_tx_with_fee_limit(psbt::extractor::MAX_FEE_RATE)
             .map_err(|err| format!("extract_tx: {err}"))?
     } else {
         finalized
+            .psbt()
             .extract_tx(&secp)
             .map_err(|err| format!("extract_tx: {err}"))?
     };
@@ -65,12 +68,23 @@ fn process_one(path: &str, outputs: Option<(&str, &str)>) -> Result<(), String> 
     Ok(())
 }
 
-/// PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS (BIP-373), which this rust-psbt keeps
-/// among the unknown fields.
+/// A MuSig2 PSBT's Finalizer clears the participant shares the silent payment
+/// output check needs, so its extraction skips that check (see the module docs).
+struct SkipSpOutputCheck;
+
+impl psbt_v2::SilentPaymentVerifier for SkipSpOutputCheck {
+    type Error = std::convert::Infallible;
+
+    fn verify(&self, _: &Psbt, _: &[usize]) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS (BIP-373).
 fn is_musig2(psbt: &Psbt) -> bool {
     psbt.inputs
         .iter()
-        .any(|input| input.unknowns.keys().any(|key| key.type_value == 0x1a))
+        .any(|input| !input.musig2_participant_pubkeys.is_empty())
 }
 
 #[derive(serde::Deserialize)]
