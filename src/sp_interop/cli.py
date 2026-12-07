@@ -304,6 +304,19 @@ def _parser() -> argparse.ArgumentParser:
     impact.add_argument("--markdown", action="store_true", help="print Markdown assessment to stdout")
     impact.add_argument("--markdown-out", type=Path, metavar="PATH", help="write Markdown assessment to PATH")
     impact.add_argument("--json", action="store_true", help="output structured JSON")
+    ui = commands.add_parser("ui", help="launch the desktop UI or local HTTP+SSE backend")
+    ui.add_argument("--browser", action="store_true",
+                    help="start local server and open in the default web browser")
+    ui.add_argument("--serve-only", action="store_true",
+                    help="run local HTTP+SSE server without launching a desktop window")
+    ui.add_argument("--port", type=int, default=0,
+                    help="TCP port on 127.0.0.1 (default: 0 for ephemeral port)")
+    ui.add_argument("--print-url", action="store_true",
+                    help="print http://127.0.0.1:<port> to stdout when ready")
+    ui.add_argument("--build-app", action="store_true",
+                    help="build desktop/BIP375 Interop.app without launching it")
+    ui.add_argument("--install-app", action="store_true",
+                    help="build and install ~/Applications/BIP375 Interop.app")
     return parser
 
 
@@ -1134,8 +1147,75 @@ def _projects(args: argparse.Namespace) -> int:
     raise ConfigurationError(f"unknown projects subcommand {sub!r}")
 
 
+def _load_desktop_builder():
+    import importlib.util
+    builder_path = REPO_ROOT / "desktop" / "build_app.py"
+    if not builder_path.is_file():
+        raise ConfigurationError(f"missing desktop app builder: {builder_path}")
+    spec = importlib.util.spec_from_file_location("sp_interop_desktop_build", builder_path)
+    if spec is None or spec.loader is None:
+        raise ConfigurationError(f"cannot load desktop app builder: {builder_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _ui(args: argparse.Namespace) -> int:
+    import os
+    import subprocess
+    from .server import ServerContext, serve_forever
+
+    if args.build_app:
+        builder = _load_desktop_builder()
+        app_path = builder.build_app(REPO_ROOT, force=True)
+        print(str(app_path))
+        return 0
+
+    if args.install_app:
+        builder = _load_desktop_builder()
+        dest = builder.install_app(REPO_ROOT, force=True)
+        print(str(dest))
+        return 0
+
+    config_path = args.config if args.config.is_absolute() else (REPO_ROOT / args.config)
+    context = ServerContext(
+        repo_root=REPO_ROOT,
+        config_path=config_path,
+        include_psbtlab=args.psbtlab,
+    )
+
+    if args.serve_only:
+        return serve_forever(
+            port=args.port,
+            print_url=args.print_url,
+            open_browser=False,
+            context=context,
+        )
+
+    if args.browser or sys.platform != "darwin":
+        return serve_forever(
+            port=args.port,
+            print_url=args.print_url,
+            open_browser=True,
+            context=context,
+        )
+
+    builder = _load_desktop_builder()
+    app_path = builder.build_app(REPO_ROOT, force=False)
+    env = dict(os.environ)
+    env["SP_INTEROP_REPO"] = str(REPO_ROOT)
+    subprocess.run(["open", "-a", str(app_path)], env=env, check=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(_normalize_vectors_argv(argv))
+    if args.command == "ui":
+        try:
+            return _ui(args)
+        except (InteropError, RuntimeError, FileNotFoundError, OSError) as exc:
+            print(f"sp-interop: {exc}", file=sys.stderr)
+            return 2
     if args.command == "projects":
         try:
             return _projects(args)

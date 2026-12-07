@@ -17,6 +17,7 @@ sp-interop = "sp_interop.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sp_interop"]
+artifacts = ["src/sp_interop/ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

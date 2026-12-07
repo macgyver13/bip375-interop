@@ -69,51 +69,12 @@ impact tools. The rest of this README covers the v1 harness, `bip375-interop`.
 
 ## Regression testing
 
-### Guided desktop app
+### Desktop app
 
-The optional Rust desktop app drives the installed Python CLI and reads its JSON reports.
-From the repository root, after completing Setup:
-
-```sh
-cargo run --manifest-path gui/Cargo.toml
-```
-
-The app defaults to the **BIP-375 baseline** and **harness** (all code).
-Use **Check setup** to inspect checkout revisions, **Preview cases** to see selection
-and missing PSBTs, then **Verify now**. For the full gate, choose **BIP-375 + MuSig2
-baseline** with **harness**. It applies Caravan, SPDK and btclib to
-BIP-375/BIP-376 scenarios and runs both MuSig2-SP regtest architectures. Progress
-shows the active case and completed count; the report shows each status, label, and
-reason. **Open full HTML report** opens the saved report in the default browser.
-A passing exit means the results match `expectations.yaml`, so inspect
-expected findings and blocked cases in the report too. The app needs the same local
-checkouts, builds, Python dependencies, `bitcoind`, and `bitcoin-cli` as the CLI.
-If a baseline checkout is missing, use **Fetch pinned sources**, then build its
-prerequisites. It clones exact locked revisions into the paths the profile's
-`interop.yaml` names (`fetch --in-place`). Plain `fetch` clones under `.checkouts/`
-instead and writes `baseline*/interop.fetched.yaml` for the fetched profiles.
-
-Choose a narrower project after changing one codebase. Select the primary BIP-375
-profile for that line, or **Live development** for unpinned work. Each worktree needs
-its own gitignored `interop.yaml`. If it is missing, **Create live profile** copies
-settings from the main checkout when available, or from
-`config/interop.example.yaml`; review the paths before checking setup.
-
-With **Live development**, **Compare with baseline** compares those live checkout
-paths with either baseline's lock, defaulting to **BIP-375 baseline**. It shows matching revisions, ahead/behind or
-diverged histories, uncommitted changes, missing checkouts, and codebases without a
-pin. **Review delta** shows commit history and changed files. **Check setup** also
-refreshes the comparison. **Preview affected cases** selects a single supported
-backend when only it differs, or **harness** when multiple or shared codebases differ.
-The comparison baseline does not change the run's scenarios or expectations.
-Preview and verification refresh the comparison; verification saves its snapshot
-in the JSON report. A later refresh flags differences from that tested snapshot.
-
-On an original baseline profile, **Preview pin
-changes** shows exact revision changes without writing; **Update pins** writes the
-selected profile's `interop.lock` only after review and only for clean checkouts.
-Rerun verification and review `expectations.yaml` when pins move. More detail is in
-[the runbook](docs/runbook.md#desktop-app-and-cli-workflow).
+Run `just ui` (or `sp-interop ui`) to open the native macOS window, or
+`just install-app` to put `BIP375 Interop.app` in `~/Applications`. The app runs the
+same `vectors`, `interop`, and `projects` CLI workflows and reads the same JSON
+reports. See [the desktop UI guide](docs/gui_runbook.md).
 
 Three configs exist:
 

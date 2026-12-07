@@ -183,8 +183,8 @@ and rebuildable with one command, revision discovery works on both git and `jj` 
      inspector with PSBT diffs and consensus/scan ground truth.
    - **Projects:** Live status table, actual vs checkout revision, stale-build badge with
      1-click Rebuild, revision switcher, and onboarding checklist for adding a new project.
-3. Wrap the server + web UI in a clickable native macOS desktop window (`pywebview` + a
-   clickable macOS `.app` launcher / `sp-interop ui` command) that starts the local server on
+3. Wrap the server + web UI in a clickable native macOS desktop window (a Swift `WKWebView`
+   `.app` wrapper with no extra dependencies, launched by `sp-interop ui`) that starts the local server on
    launch and shuts it down cleanly on quit.
 4. Remove the legacy 7.3k-line Rust `gui/` crate once the new app reaches parity across all
    three workflows.

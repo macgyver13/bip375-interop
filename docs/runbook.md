@@ -68,100 +68,11 @@ the embit installed there: it imports embit from the selected profile's `embit` 
 profiles needs no reinstall. Preflight still refuses an embit imported from anywhere
 else, which means that checkout is missing `src/embit`.
 
-## Desktop app and CLI workflow
+## Desktop app
 
-The Rust desktop app is a guided front end to this CLI. Start it with
-`cargo run --manifest-path gui/Cargo.toml` from the repository root. It uses
-`.venv/bin/python` when present, otherwise `python3`, and runs the CLI from the
-repository root. A compiled binary also accepts the repository path as its first
-argument. It does not bundle the Python harness or the external checkouts.
-Coordinator create/resolve is not a button here; the controls that would have to
-land first are under "Coordinators" below.
-
-1. Select a profile. **BIP-375 baseline** is the default and covers that pinned line;
-   **BIP-375 + MuSig2 baseline** runs the full gate; **Live development** uses the root
-   `interop.yaml`. Select **harness** to check all selected scenarios, or one changed
-   backend for a narrower regression group. A new worktree has no `interop.yaml`
-   because it is gitignored. Use **Create live profile** to copy the main checkout's
-   local settings, or the example config when there is no main checkout profile;
-   review the checkout paths before continuing. If a baseline names checkout paths you
-   do not have, use **Fetch pinned sources**. It clones each checkout at its locked
-   revision into the path the profile's `interop.yaml` names, so keep the same profile
-   selected. The CLI equivalent is `bip375-interop --config
-   baseline-musig2/interop.yaml fetch --in-place`. Without `--in-place`, `fetch`
-   clones under `.checkouts/` and writes `interop.fetched.yaml`, which the **fetched
-   baseline** profiles use. Build the fetched checkouts as described in Prerequisites
-   before verification.
-2. With **Live development**, **Compare with** defaults to **BIP-375 baseline**.
-   Choose the baseline and use **Compare with
-   baseline** to compare the live checkout paths with the selected baseline's
-   `interop.lock`. Baseline checkout directories need not exist for this comparison.
-   The table separates revision differences from uncommitted changes and reports
-   missing checkouts or missing pins individually. **Review delta** shows local
-   commit history, committed file differences, and staged/unstaged/untracked files.
-   History is limited to the latest 50 live-only commits. If the pinned commit is
-   unavailable locally, the revision difference remains visible with an explanation;
-   comparison does not fetch sources.
-   **Preview affected cases** selects the one differing supported backend, or
-   **harness** for multiple differences or a codebase without a dedicated selector.
-   Comparing works with dirty checkouts even when **Include uncommitted checkout
-   changes** is off; enable that option to verify dirty checkouts.
-   The comparison baseline only controls the audit. It does not select a different
-   run profile, scenario suite, expectation file, or release gate.
-   **Check setup** refreshes the comparison, then calls `doctor` and lists checkout revisions and dirty state.
-   **Preview cases** calls `check --dry-run` with the same validator/release selection
-   as the actual run and refreshes the live comparison. A blocked case names its missing PSBT or unsupported suite.
-3. **Verify now** runs the check in the background. With **BIP-375 + MuSig2 baseline**
-   (or its fetched profile) and **harness**, it starts the full `check --release` gate,
-   including the Interop Lab stage and both MuSig2 regtest legs. The progress bar counts cases;
-   the active case or MuSig2 regtest leg is named. At completion, read the coverage,
-   individual labels, and each case's reason. **Open full HTML report** opens the
-   saved report in the default browser; its path remains visible for archival review.
-   A `completed` MuSig2 signing round is not end-to-end proof;
-   only a regtest leg that prints `PASS` is counted as such.
-   Development verification records the selected baseline lock and live checkout
-   comparison in its JSON manifest and refreshes the table. Refreshing after further
-   edits flags differences from the snapshot recorded for that verification; the
-   report retains the original snapshot. Use **Compare with baseline** or **Check
-   setup** to refresh after editing sources or moving the baseline lock.
-4. To accept development changes into a baseline, first review and verify them,
-   then put the accepted commits in the baseline profile's checkout paths.
-   Select that original baseline profile and use **Preview pin changes** to compare its
-   clean current revision with the profile's lock. **Update pins** then writes that
-   lock. Rerun the full check and review `expectations.yaml`; commit the lock and
-   expectation changes together. `pin` refuses dirty checkouts.
-
-The equivalent CLI sequence for the full gate is:
-
-```sh
-bip375-interop --config baseline-musig2/interop.yaml doctor
-bip375-interop --config baseline-musig2/interop.yaml check --project harness --release --dry-run
-bip375-interop --config baseline-musig2/interop.yaml check --project harness --release
-```
-
-Use `--allow-dirty` before the subcommand for a development run. The result then
-records a non-reproducible checkout state. `check --progress-json` emits JSON lines
-on stderr for preflight, case start/completion, and each MuSig2 leg; stdout keeps
-the single final JSON summary. Exit 2 means setup/preflight stopped execution,
-exit 1 means a failing label, no verified case, or a failed release leg, and exit 0
-means the current expectations were met. Exit 0 can still include known findings
-or blocked scenarios, so inspect the report's coverage and reasons.
-
-The CLI equivalents for live comparison and a preview with a comparison snapshot are:
-
-```sh
-bip375-interop --config interop.yaml compare --baseline-lock baseline-musig2/interop.lock
-bip375-interop --config interop.yaml --allow-dirty check --project harness --exhaustive --baseline-lock baseline-musig2/interop.lock --dry-run
-```
-
-Remove `--dry-run` to verify and save the comparison in the batch's JSON manifest.
-
-For a baseline change, preview before writing:
-
-```sh
-bip375-interop --config baseline-musig2/interop.yaml pin --dry-run
-bip375-interop --config baseline-musig2/interop.yaml pin
-```
+The Rust desktop app was retired. Run `just ui` (or `sp-interop ui`) for the native
+macOS window over the `vectors`, `interop`, and `projects` workflows. See
+[the desktop UI guide](gui_runbook.md).
 
 ## Quick reference
 

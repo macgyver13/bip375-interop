@@ -11,7 +11,10 @@ interop *args:
     {{python}} -m sp_interop.cli interop {{args}}
 
 projects *args:
-    {{python}} -m sp_interop.cli {{args}}
+    {{python}} -m sp_interop.cli projects {{args}}
 
-gui:
-    cargo r -r --manifest-path gui/Cargo.toml
+ui *args:
+    {{python}} -m sp_interop.cli ui {{args}}
+
+install-app:
+    {{python}} -m sp_interop.cli ui --install-app

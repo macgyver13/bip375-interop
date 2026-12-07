@@ -8,7 +8,9 @@ __pycache__/
 /spdk-cli/target/
 /spdk-coordinator/target/
 /tx-verify/target/
-/gui/target/
+/desktop/*.app/
+/desktop/*.iconset/
+/desktop/*.icns
 /sparrow-coordinator/build/
 /sparrow-coordinator/.gradle/
 /sparrow-coordinator/target/
