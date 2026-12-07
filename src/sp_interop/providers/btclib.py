@@ -8,17 +8,37 @@ Runs under btclib-wallet's own venv (manifest ``python: btclib``). Creation reus
 from __future__ import annotations
 
 import importlib.metadata
+import os
+import sys
+from pathlib import Path
 from typing import Any
 
-from btclib.exceptions import BTClibTypeError, BTClibValueError
-from btclib.script.script_pub_key import is_p2tr
-from btclib.script.witness import Witness
-from btclib.tx import Tx
-from btclib_ecc.curves import point_from_pub_key, secp256k1, tweak_add_var
-from btclib_wallet import silent_payments as bip352
-from btclib_wallet.psbt import psbt as psbt_module
-from btclib_wallet.psbt import silent_payments as bip375
-from btclib_wallet.psbt.psbt import Psbt, extract_tx, finalize
+
+def _prefer_configured_checkout() -> Path | None:
+    configured = os.environ.get("SP_INTEROP_CHECKOUT")
+    if not configured:
+        return None
+    checkout = Path(configured).expanduser()
+    for candidate in (checkout / "src", checkout):
+        if (candidate / "btclib_wallet" / "__init__.py").is_file():
+            text = str(candidate)
+            if text not in sys.path:
+                sys.path.insert(0, text)
+            break
+    return checkout
+
+
+_prefer_configured_checkout()
+
+from btclib.exceptions import BTClibTypeError, BTClibValueError  # noqa: E402
+from btclib.script.script_pub_key import is_p2tr  # noqa: E402
+from btclib.script.witness import Witness  # noqa: E402
+from btclib.tx import Tx  # noqa: E402
+from btclib_ecc.curves import point_from_pub_key, secp256k1, tweak_add_var  # noqa: E402
+from btclib_wallet import silent_payments as bip352  # noqa: E402
+from btclib_wallet.psbt import psbt as psbt_module  # noqa: E402
+from btclib_wallet.psbt import silent_payments as bip375  # noqa: E402
+from btclib_wallet.psbt.psbt import Psbt, extract_tx, finalize  # noqa: E402
 
 from sp_interop.adapters.btclib_coordinator import create_psbt, resolve_psbt
 from sp_interop.adapters.signer_worker import BtclibWorker, WorkerRequestError

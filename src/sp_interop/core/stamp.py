@@ -127,6 +127,38 @@ def record(artifact: Path, sources: Mapping[str, Source], revisions: Mapping[str
     return path
 
 
+def read_stamp(artifact: Path) -> dict | None:
+    """Return the parsed stamp JSON for ``artifact``, or None when absent or unreadable."""
+
+    path = stamp_path(artifact)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_revisions(artifact: Path) -> dict[str, str] | None:
+    """Return the ``revisions`` mapping stored in ``artifact``'s build stamp, if present."""
+
+    stored = read_stamp(artifact)
+    if stored is None:
+        return None
+    revs = stored.get("revisions")
+    if not isinstance(revs, dict):
+        return None
+    return {str(k): str(v) for k, v in revs.items()}
+
+
+def stamp_has_source(artifact: Path, key: str) -> bool:
+    """True when ``artifact`` has a build stamp tracking source ``key``."""
+
+    stored = read_stamp(artifact)
+    return stored is not None and key in stored and key != "revisions"
+
+
 def judge(artifact: Path, build_name: str, sources: Mapping[str, Source]) -> tuple[bool | None, str | None]:
     """Whether ``artifact`` was built from what its sources contain now, and why not.
 

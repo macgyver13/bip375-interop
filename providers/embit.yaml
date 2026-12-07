@@ -7,5 +7,6 @@ checkout: embit
 launch:
   python: harness
   module: sp_interop.providers.embit
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
 roles: [judge]
 features: []

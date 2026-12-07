@@ -17,18 +17,46 @@ signatures in one pass (``resolve-signs``). BIP-376 spend is untested, so it is 
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, version as package_version
+from pathlib import Path
+
+import embit
 from embit.base import EmbitError
 
 from sp_interop.adapters.signer_worker import SeedSignerWorker, WorkerRequestError
 from sp_interop.core.test_seeds import TEST_MNEMONICS
 
 from ..contract import ProviderRejected, serve
-from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation
+from . import checked_psbt, encode_psbt, hello, implementation
 
 OPERATIONS = ("hello", "reset", "sp-resolve")
 # TODO: p2tr-keypath is not exercised against the upstream signer yet.
 SCRIPT_TYPES = ("p2wpkh",)
 FEATURES = ("global-share", "sighash-default", "resolve-signs")
+
+
+def _embit_repo(module_file: Path) -> Path | None:
+    for parent in module_file.resolve().parents:
+        if (parent / ".git").exists() or (parent / ".jj").is_dir():
+            return parent
+    return None
+
+
+def _runtime_implementation() -> dict:
+    """Report the actual embit runtime executed by SeedSignerWorker, not the seedsigner checkout."""
+
+    loaded = Path(embit.__file__).resolve()
+    repo = _embit_repo(loaded)
+    try:
+        embit_ver = package_version("embit")
+    except PackageNotFoundError:
+        embit_ver = "unknown"
+    return implementation(
+        "seedsigner",
+        repo,
+        version=f"embit-{embit_ver} (harness venv)",
+        artifact=loaded,
+    )
 
 
 class SeedSignerProvider:
@@ -71,8 +99,7 @@ class SeedSignerProvider:
 
 
 def main() -> None:
-    serve(SeedSignerProvider().handlers(), implementation(
-        "seedsigner", checkout_dir()))
+    serve(SeedSignerProvider().handlers(), _runtime_implementation())
 
 
 if __name__ == "__main__":

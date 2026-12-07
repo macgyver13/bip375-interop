@@ -8,6 +8,7 @@ so it returns ``n/a``.
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -59,10 +60,13 @@ def serve_judge(
 def implementation(name: str, version: str, source: Path, checkout: Path | None) -> dict:
     """Identity of a shim: its own source digest and the git revision of what it loads."""
 
+    rev = _git_head(checkout) if checkout is not None else None
+    if rev is None:
+        rev = os.environ.get("SP_INTEROP_SOURCE_REVISION") or None
     return {
         "name": name,
         "version": version,
-        "sourceRevision": _git_head(checkout) if checkout is not None else None,
+        "sourceRevision": rev,
         "artifactDigest": "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest(),
     }
 

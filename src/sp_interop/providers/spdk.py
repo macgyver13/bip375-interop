@@ -137,6 +137,8 @@ def built_revisions(cargo_lock: Path = _REPO / "spdk-cli" / "Cargo.lock") -> dic
     development build) records no source, and is reported as "local".
     """
 
+    if not cargo_lock.is_file():
+        return {}
     revisions = {}
     for block in cargo_lock.read_text().split("[[package]]"):
         name = re.search(r'^name = "([^"]+)"', block, re.M)
@@ -148,13 +150,37 @@ def built_revisions(cargo_lock: Path = _REPO / "spdk-cli" / "Cargo.lock") -> dic
     return revisions
 
 
+def compiled_revisions(
+    binary: Path | None = None,
+    cargo_lock: Path = _REPO / "spdk-cli" / "Cargo.lock",
+) -> tuple[dict[str, str], str]:
+    """Return ``(revisions, origin)`` for spdk-cli.
+
+    Prefers the build stamp recorded beside the binary (``origin == "stamp"``) so local
+    patch builds report the exact compiled commit SHAs rather than ``"local"`` or stale
+    Cargo.lock pins. Falls back to ``Cargo.lock`` (``origin == "cargo_lock"``) when the
+    binary was built outside the harness.
+    """
+
+    from sp_interop.core.stamp import read_revisions
+
+    target = binary if binary is not None else _binary("spdk-cli")
+    stamped = read_revisions(target)
+    if stamped:
+        return stamped, "stamp"
+    return built_revisions(cargo_lock), "cargo_lock"
+
+
 def pinned_implementation(checkout: Path | None = None) -> dict:
-    revisions = built_revisions()
+    revisions, _origin = compiled_revisions(_binary("spdk-cli"))
     block = implementation("spdk", None, artifact=_binary("spdk-cli"))
     names = []
-    for name, rev in sorted(revisions.items()):
+    for name in ("rust-psbt", "spdk"):
+        rev = revisions.get(name)
+        if not rev:
+            continue
         if rev == "local" and name == "spdk" and checkout is not None:
-            # A development build: name the checkout's own state.
+            # A manual local development build without a recorded commit: name the checkout's own state.
             rev = "local:" + (git(checkout, "describe", "--tags", "--always", "--dirty") or "unknown")
         names.append(f"{name}@{rev if rev.startswith('local') else rev[:8]}")
     block["version"] = " ".join(names)

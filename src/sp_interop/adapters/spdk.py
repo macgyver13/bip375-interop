@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Sequence
 
@@ -22,6 +23,11 @@ from ..core.errors import InteropError
 from .base import CommandPlan, Runner, execute_plan, require_checkout
 
 _CRATE_DIR = Path(__file__).resolve().parents[3] / "spdk-cli"
+
+
+def _cargo_target_dir(crate_dir: Path) -> Path:
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    return Path(target_dir) if target_dir else Path.home() / "work/rust-target"
 
 
 def spdk_cli_binary(crate_dir: Path = _CRATE_DIR) -> Path:
@@ -41,6 +47,49 @@ def spdk_coordinator_binary(crate_dir: Path = _COORDINATOR_CRATE_DIR) -> Path:
     return (Path(target_dir) if target_dir else crate_dir / "target") / "release/spdk-coordinator"
 
 
+def _toml_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def spdk_patch_args(
+    crate_dir: Path,
+    spdk_checkout: Path,
+    rust_psbt_checkout: Path | None = None,
+) -> tuple[str, ...]:
+    """Cargo ``--config`` patch overrides to build against local spdk (and rust-psbt) checkouts.
+
+    Reads the git URLs declared in ``crate_dir/Cargo.toml`` so tracked manifests never need
+    to be edited.
+    """
+
+    manifest_path = crate_dir / "Cargo.toml"
+    if not manifest_path.is_file():
+        return ()
+    try:
+        with manifest_path.open("rb") as fh:
+            deps = tomllib.load(fh).get("dependencies", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return ()
+    if not isinstance(deps, dict):
+        return ()
+    args: list[str] = []
+    for dep_name in ("psbt", "silentpayments", "spdk-wallet"):
+        spec = deps.get(dep_name)
+        if isinstance(spec, dict) and isinstance(spec.get("git"), str):
+            local_crate = spdk_checkout / dep_name
+            if (local_crate / "Cargo.toml").is_file():
+                url = _toml_escape(spec["git"])
+                local_path = _toml_escape(str(local_crate.resolve()))
+                args.extend(["--config", f'patch."{url}".{dep_name}.path="{local_path}"'])
+    if rust_psbt_checkout is not None and (rust_psbt_checkout / "Cargo.toml").is_file():
+        psbt_v2 = deps.get("psbt-v2")
+        if isinstance(psbt_v2, dict) and isinstance(psbt_v2.get("git"), str):
+            url = _toml_escape(psbt_v2["git"])
+            local_path = _toml_escape(str(rust_psbt_checkout.resolve()))
+            args.extend(["--config", f'patch."{url}".psbt-v2.path="{local_path}"'])
+    return tuple(args)
+
+
 class SpdkCoordinatorError(InteropError):
     """spdk-coordinator failed during creation, resolution, or finalization."""
 
@@ -58,17 +107,26 @@ class SpdkAdapter:
         checkout_dir: str | Path,
         *,
         crate_dir: str | Path | None = None,
+        rust_psbt_dir: str | Path | None = None,
         runner: Runner = subprocess.run,
     ) -> None:
         self.checkout_dir = Path(checkout_dir).resolve()
         require_checkout(self.checkout_dir, ("psbt/Cargo.toml",))
         self.crate_dir = Path(crate_dir).resolve() if crate_dir is not None else _CRATE_DIR
+        self.rust_psbt_dir = Path(rust_psbt_dir).resolve() if rust_psbt_dir is not None else None
         self.binary = spdk_cli_binary(self.crate_dir)
         self._runner = runner
 
     def plan_build(self) -> tuple[CommandPlan, ...]:
+        patch_args = spdk_patch_args(self.crate_dir, self.checkout_dir, self.rust_psbt_dir)
+        env = {"CARGO_TARGET_DIR": str(_cargo_target_dir(self.crate_dir))}
         return (
-            CommandPlan("spdk-cli-build", ("cargo", "build", "--release"), self.crate_dir),
+            CommandPlan(
+                "spdk-cli-build",
+                ("cargo", "build", "--release", *patch_args),
+                self.crate_dir,
+                env=env,
+            ),
         )
 
     def plan_validate(self, psbt_paths: Sequence[Path]) -> CommandPlan:
@@ -155,17 +213,26 @@ class SpdkCoordinatorAdapter:
         checkout_dir: str | Path,
         *,
         crate_dir: str | Path | None = None,
+        rust_psbt_dir: str | Path | None = None,
         runner: Runner = subprocess.run,
     ) -> None:
         self.checkout_dir = Path(checkout_dir).resolve()
         require_checkout(self.checkout_dir, ("psbt/Cargo.toml",))
         self.crate_dir = Path(crate_dir).resolve() if crate_dir is not None else _COORDINATOR_CRATE_DIR
+        self.rust_psbt_dir = Path(rust_psbt_dir).resolve() if rust_psbt_dir is not None else None
         self.binary = spdk_coordinator_binary(self.crate_dir)
         self._runner = runner
 
     def plan_build(self) -> tuple[CommandPlan, ...]:
+        patch_args = spdk_patch_args(self.crate_dir, self.checkout_dir, self.rust_psbt_dir)
+        env = {"CARGO_TARGET_DIR": str(_cargo_target_dir(self.crate_dir))}
         return (
-            CommandPlan("spdk-coordinator-build", ("cargo", "build", "--release"), self.crate_dir),
+            CommandPlan(
+                "spdk-coordinator-build",
+                ("cargo", "build", "--release", *patch_args),
+                self.crate_dir,
+                env=env,
+            ),
         )
 
     def plan_create(self, manifest_path: Path, out_path: Path) -> CommandPlan:

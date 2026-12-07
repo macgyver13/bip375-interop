@@ -16,17 +16,18 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from sp_interop.adapters.sparrow import sparrow_coordinator_jar
 from sp_interop.core.checkouts import KNOWN_BYPRODUCTS, inspect_checkout
 from sp_interop.core.errors import CheckoutError
 from sp_interop.core.models import Checkout
-from sp_interop.core.stamp import Source, judge
+from sp_interop.core.stamp import Source, judge, read_stamp, stamp_has_source
 
 from .manifest import ProviderEntry, Registry, rust_target
 from .providers.spdk import built_revisions
 
 REPO = Path(__file__).resolve().parents[2]
-# Libraries that import straight from their checkout: nothing is built, so nothing can lag.
-FROM_SOURCE = frozenset({"btclib", "embit", "seedsigner", "bip375-reference"})
+# Libraries and headless runners that import straight from their checkout: nothing is built.
+FROM_SOURCE = frozenset({"btclib", "embit", "seedsigner", "bip375-reference", "krux"})
 
 
 def source_of(registry: Registry, entry: ProviderEntry, implementation: dict | None) -> dict:
@@ -83,21 +84,37 @@ def stamp_targets(entry: ProviderEntry, checkout: Checkout | None) -> list[tuple
     if provider_id in FROM_SOURCE:
         return []
     if provider_id == "spdk":
-        local = built_revisions().get("spdk") == "local"
+        spdk_cli_bin = rust_target() / "release" / "spdk-cli"
+        local = built_revisions().get("spdk") == "local" or stamp_has_source(spdk_cli_bin, "checkout")
         if local and checkout is None:
             return []
-        extra = {"checkout": Source(checkout.path, (), " in the spdk checkout",
-                                    " (spdk is a local development build)")} if local else {}
+        extra: dict[str, Source] = {}
+        if local and checkout is not None:
+            extra["checkout"] = Source(checkout.path, (), " in the spdk checkout",
+                                       " (spdk is a local development build)")
+        stored = read_stamp(spdk_cli_bin)
+        if stored and isinstance(stored.get("rust_psbt"), dict) and stored["rust_psbt"].get("repo"):
+            rust_psbt_repo = Path(stored["rust_psbt"]["repo"])
+            if rust_psbt_repo.is_dir():
+                extra["rust_psbt"] = Source(rust_psbt_repo, (), " in the rust-psbt checkout",
+                                            " (rust-psbt is a local development build)")
         return [("spdk", rust_target() / "release" / crate, {"crate": Source(REPO, (crate,)), **extra})
                 for crate in ("spdk-cli", "spdk-coordinator")]
     if provider_id == "tx-verify":
-        return [("spdk", rust_target() / "release" / "tx-verify", {"crate": Source(REPO, ("tx-verify",))})]
+        return [("tx-verify", rust_target() / "release" / "tx-verify", {"crate": Source(REPO, ("tx-verify",))})]
     if checkout is None:
         return []
     if provider_id == "coldcard":
         return [("coldcard", checkout.path / "unix" / "coldcard-mpy", {"checkout": Source(checkout.path)})]
     if provider_id == "jade":
         return [("jade", checkout.path / "build" / "flash_image.bin", {"checkout": Source(checkout.path)})]
+    if provider_id == "caravan":
+        return [("caravan", checkout.path / "packages" / "caravan-psbt" / "dist" / "index.js",
+                 {"checkout": Source(checkout.path, ("packages/caravan-psbt",))})]
+    if provider_id == "sparrow":
+        return [("sparrow", sparrow_coordinator_jar(),
+                 {"crate": Source(REPO, ("sparrow-coordinator",)),
+                  "checkout": Source(checkout.path, ("drongo",))})]
     return []
 
 

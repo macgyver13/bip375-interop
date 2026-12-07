@@ -57,12 +57,15 @@ def implementation(name: str, checkout: Path | None, version: str | None = None,
                    artifact: Path | None = None) -> dict[str, Any]:
     """The envelope's implementation block; version falls back to ``git describe``."""
 
+    rev = git(checkout, "rev-parse", "HEAD") if checkout is not None else None
+    if rev is None:
+        rev = os.environ.get("SP_INTEROP_SOURCE_REVISION") or None
     if version is None and checkout is not None:
-        version = git(checkout, "describe", "--tags", "--always", "--dirty")
+        version = git(checkout, "describe", "--tags", "--always", "--dirty") or (rev[:12] if rev else None)
     return {
         "name": name,
         "version": version,
-        "sourceRevision": git(checkout, "rev-parse", "HEAD") if checkout is not None else None,
+        "sourceRevision": rev,
         "artifactDigest": file_digest(artifact) if artifact is not None else None,
     }
 
