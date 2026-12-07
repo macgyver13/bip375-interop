@@ -843,6 +843,7 @@ def bip_vector_entry(report: dict, case: dict, case_dir: Path) -> dict:
         elif reference != "accept":
             task = None
         psbt = (case_dir / source_hop["artifact"]).read_bytes()
+        reference_impl = ((report.get("providers") or {}).get("bip375-reference") or {}).get("implementation") or {}
         return {
             "description": f"{finding['class']}: {finding['reason']}",
             "task": task,
@@ -851,6 +852,8 @@ def bip_vector_entry(report: dict, case: dict, case_dir: Path) -> dict:
                 "run_id": report["run_id"], "case": case["id"], "hop": hop["n"],
                 "role": hop["role"], "provider": hop["provider"], "class": finding["class"],
                 "votes": votes,
+                # The task's fail_ prefix rests on this reference revision's vote.
+                "reference_revision": reference_impl.get("sourceRevision"),
             }},
         }
     raise ConfigurationError(f"case {case['id']} has no finding with a PSBT to export")

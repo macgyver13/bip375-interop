@@ -52,6 +52,8 @@ def judge(attribute: Attribute, payload: Mapping[str, Any]) -> dict[str, Any]:
         return {"verdict": "n/a", "reason": f"stage {stage!r} is not one this judge checks"}
     if not isinstance(psbt, str):
         return {"verdict": "n/a", "reason": f"stage {stage!r} has no psbt to judge"}
+    # TODO: role tasks (sign, finalize with psbt and returned) would add ROLE-* IDs on
+    # interop hops, but the judge payload carries only the snapshot, not the hop's input.
     answer = attribute.ask({"task": "deserialize", "bips": BIPS, "psbt": psbt})
     if "error" in answer:
         return {"verdict": "error", "reason": f"psbt-spec: {answer['error']}"}
@@ -71,7 +73,8 @@ def main() -> None:
     spec = attribute.ask({"task": "hello"}).get("spec") or {}
     version = tomllib.loads((CHECKOUT / "rust/Cargo.toml").read_text())["package"]["version"]
     block = implementation("psbt-spec", version, BINARY, None)
-    # The binary reports the revision it was built from, which is what actually runs.
+    # psbt-spec reports its checkout's git HEAD at runtime, not the revision the binary was
+    # built from. TODO: no build stamp yet, so a stale release binary goes unnoticed.
     block["sourceRevision"] = spec.get("revision")
     serve(
         {

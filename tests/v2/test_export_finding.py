@@ -41,8 +41,11 @@ def case_dir(tmp_path: Path) -> Path:
 def test_judge_split_exports_the_judged_psbt_as_fail_deserialize(case_dir):
     finding = {"class": "judge-split", "hop": 2, "reason": "bip375-reference rejects: x"}
     case = _case([finding], [_vote("bip375-reference", "reject"), _vote("btclib", "accept")])
-    entry = bip_vector_entry({"run_id": "r1"}, case, case_dir)
+    report = {"run_id": "r1", "providers": {
+        "bip375-reference": {"implementation": {"sourceRevision": "abc123"}}}}
+    entry = bip_vector_entry(report, case, case_dir)
     assert entry["task"] == "fail_deserialize"
+    assert entry["supplementary"]["interop"]["reference_revision"] == "abc123"
     assert base64.b64decode(entry["psbt"]) == PSBT_2
     assert entry["description"] == "judge-split: bip375-reference rejects: x"
     assert entry["supplementary"]["interop"]["run_id"] == "r1"

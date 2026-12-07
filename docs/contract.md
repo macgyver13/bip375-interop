@@ -191,7 +191,8 @@ sp-interop interop export-finding <report.json> <case_id>
   vector entry (`description`, `task`, `psbt`, `supplementary.interop` provenance). A judge
   finding exports the judged PSBT as `deserialize`; a provider error exports the PSBT that
   provider was given, with its role as the task. bip375-reference's vote on that PSBT adds
-  the `fail_` prefix (reject) or leaves `task` null (no vote). `--format silentwitness` is
+  the `fail_` prefix (reject) or leaves `task` null (no vote); `reference_revision` records
+  which reference revision cast that vote. `--format silentwitness` is
   not implemented: silentwitness defines cases in Python code and has no case file to import.
 
 #### Output and Exit Codes

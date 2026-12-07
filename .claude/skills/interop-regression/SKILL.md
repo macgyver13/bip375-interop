@@ -68,8 +68,8 @@ The desktop app (`sp-interop ui`) runs these same commands; agents use the CLI.
   read their absence as a pass.
 - A `--compare` run classifies each cell change as a regression, improvement, shift,
   addition, or removal. Lead with regressions.
-- `rule_ids` (`GEN-*`, `ROLE-*`) appear only when the optional `psbt-spec` judge is
-  configured. They are annotations from psbt-spec, not ground truth: a split between
+- `rule_ids` (psbt-spec `GEN-*` General rule IDs) appear only when the optional
+  `psbt-spec` judge is configured. They are annotations from psbt-spec, not ground truth: a split between
   psbt-spec and bip375-reference is a finding about one of them.
 - A provider shim reports only what its upstream project does. When a project accepts a
   vector it should reject, that is the project's gap; never add validation to a shim to
