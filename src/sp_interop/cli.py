@@ -19,7 +19,14 @@ from bip375_interop.errors import ConfigurationError, InteropError
 from bip375_interop.fetch import fetch, plan_fetch
 
 from . import vectors as vector_tier
-from .impact import change_summary, render as render_impact, run_vectors, vector_impact
+from .impact import (
+    diff_matrices,
+    load_vector_report,
+    render as render_impact,
+    run_vectors,
+    vector_impact,
+)
+from .markdown import render_comparison_markdown, render_markdown
 from .case import CaseSpec
 from .compare import compare as compare_reports, render_text
 from .contract import ProviderClient
@@ -32,7 +39,7 @@ from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
 from .pool import Pool
 from .prevouts import backend_for
 from .source import source_of
-from .report import build_report, validate_report, write_report
+from .report import build_report, validate_report, write_report, write_vector_matrix
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,18 +66,57 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--chain", choices=("regtest",))
     run.add_argument("--progress-json", action="store_true")
     run.add_argument("--judges", help="comma list of judge provider ids (default: the case's)")
-    vectors = commands.add_parser("vectors", help="BIP-375 vector tier")
-    vectors.add_argument("--provider", action="extend", nargs="+", metavar="ID",
-                         help="replay the workflow steps against these providers only")
-    vectors.add_argument("--vectors", metavar="PATH_OR_TARGET",
-                         help="vectors file, or checkout@rev (e.g. bips@2324@pr, bip375-test-generator@lptwtpov)")
-    vectors.add_argument("--spec", metavar="TARGET",
-                         help="bips revision the reference judge runs (default for a target: the same bips "
-                              "commit, or bips@master@origin for generator vectors)")
-    vectors.add_argument("--baseline", type=Path, metavar="REPORT",
-                         help="earlier vectors report.json to diff against, paired by vector description")
-    vectors.add_argument("--judges-only", action="store_true",
-                         help="judge the valid and invalid vectors; skip the workflow steps")
+    vectors = commands.add_parser("vectors", help="evaluate, diff, or export BIP-375 vector matrices")
+    vectors_commands = vectors.add_subparsers(dest="vectors_command", required=True)
+    v_run = vectors_commands.add_parser("run", help="evaluate a BIP-375 vector set across projects")
+    v_run.add_argument("--vectors", metavar="PATH_OR_TARGET",
+                       help="vectors file, or checkout@rev (e.g. bips@2324@pr, bip375-test-generator@lptwtpov)")
+    v_run.add_argument("--provider", action="extend", nargs="+", metavar="ID",
+                       help="filter projects (repeatable or comma-separated)")
+    v_run.add_argument("--role", action="extend", nargs="+", metavar="ROLE",
+                       help="filter roles (e.g. judge, sign, resolve; repeatable or comma-separated)")
+    v_run.add_argument("--spec", metavar="BIPS_TARGET",
+                       help="bips revision the reference judge runs (default for a target: the same bips "
+                            "commit, or bips@master@origin for generator vectors)")
+    v_run.add_argument("--compare", metavar="PATH_OR_TARGET_OR_REPORT",
+                       help="baseline vector file, checkout@rev target, or saved report.json to compare against")
+    v_run.add_argument("--baseline", dest="compare", metavar="REPORT",
+                       help="alias for --compare")
+    v_run.add_argument("--compare-provider", metavar="ID@REV",
+                       help="compare two revisions of one project on the same vector set (Phase 3)")
+    v_run.add_argument("--section", action="extend", nargs="+", metavar="SECTION",
+                       help="filter sections: valid, invalid, workflow (repeatable or comma-separated)")
+    v_run.add_argument("--task", action="extend", nargs="+", metavar="TASK",
+                       help="filter vector tasks (repeatable or comma-separated)")
+    v_run.add_argument("--judges-only", action="store_true",
+                       help="alias for --role judge")
+    v_run.add_argument("--markdown", action="store_true",
+                       help="print a Markdown assessment to stdout")
+    v_run.add_argument("--markdown-out", type=Path, metavar="PATH",
+                       help="write a Markdown assessment to PATH")
+    v_run.add_argument("--json", action="store_true",
+                       help="print compact JSON metadata to stdout")
+    v_run.add_argument("--full-json", action="store_true",
+                       help="print the full VectorMatrix JSON report to stdout")
+    v_run.add_argument("--progress-json", action="store_true",
+                       help="emit NDJSON progress events on stderr")
+    v_diff = vectors_commands.add_parser("diff", help="compare two saved vector reports")
+    v_diff.add_argument("before", type=Path, help="baseline vector report.json")
+    v_diff.add_argument("after", type=Path, help="vector report.json to compare")
+    v_diff.add_argument("--markdown", action="store_true",
+                        help="print Markdown comparison to stdout")
+    v_diff.add_argument("--markdown-out", type=Path, metavar="PATH",
+                        help="write Markdown comparison to PATH")
+    v_diff.add_argument("--json", action="store_true",
+                        help="output the unified comparison block as JSON")
+    v_export = vectors_commands.add_parser("export", help="export a saved VectorMatrix report")
+    v_export.add_argument("report", type=Path, help="path to a VectorMatrix report.json")
+    v_export.add_argument("--format", required=True, choices=("markdown", "bip-vector", "silentwitness"),
+                          help="export format")
+    v_export.add_argument("--vector", metavar="VECTOR_ID",
+                          help="optional vector id or key for single-vector export")
+    v_export.add_argument("--out", type=Path, metavar="PATH",
+                          help="write exported content to PATH instead of stdout")
     check = commands.add_parser("provider-check", help="Level 0 for one provider")
     check.add_argument("manifest", type=Path)
     gate = commands.add_parser("gate", help="pairwise rows for one provider")
@@ -116,11 +162,13 @@ def _parser() -> argparse.ArgumentParser:
     consumer_test.add_argument("--json", action="store_true", help="output structured JSON")
     consumer_test.add_argument("--nested-task", action="store_true",
                                help="also copy `task` into `supplementary` for runners that still read it there")
-    vectors_diff = commands.add_parser("vectors-diff", help="compare two existing vectors reports")
+    vectors_diff = commands.add_parser("vectors-diff", help="compatibility alias for `vectors diff`")
     vectors_diff.add_argument("before", type=Path, help="baseline vectors report.json")
     vectors_diff.add_argument("after", type=Path, help="vectors report.json to compare")
-    vectors_diff.add_argument("--json", action="store_true", help="output the changes block as JSON")
-    impact = commands.add_parser("vector-impact", help="compare two vector revisions across every judge")
+    vectors_diff.add_argument("--markdown", action="store_true", help="print Markdown comparison to stdout")
+    vectors_diff.add_argument("--markdown-out", type=Path, metavar="PATH", help="write Markdown comparison to PATH")
+    vectors_diff.add_argument("--json", action="store_true", help="output the comparison block as JSON")
+    impact = commands.add_parser("vector-impact", help="compatibility alias for `vectors --compare`")
     impact.add_argument("before", help="baseline vectors target (e.g. bips@master@origin)")
     impact.add_argument("after", help="vectors target to compare (e.g. bip375-test-generator@lptwtpov)")
     impact.add_argument("--spec", metavar="TARGET", help="bips revision for the reference judge on both runs")
@@ -129,6 +177,8 @@ def _parser() -> argparse.ArgumentParser:
     impact.add_argument("--runner", help="also run this bips runner revision on both sets (e.g. bips@txzqrlmx)")
     impact.add_argument("--nested-task", action="store_true",
                         help="for --runner: also copy `task` into `supplementary` for runners that read it there")
+    impact.add_argument("--markdown", action="store_true", help="print Markdown assessment to stdout")
+    impact.add_argument("--markdown-out", type=Path, metavar="PATH", help="write Markdown assessment to PATH")
     impact.add_argument("--json", action="store_true", help="output structured JSON")
     return parser
 
@@ -526,9 +576,55 @@ def _promote(args) -> int:
     return 0
 
 
-def _vectors_summary(report: dict, paths: tuple[Path, Path]) -> dict:
-    return {"report": str(paths[0]), "html": str(paths[1]), "summary": report["summary"],
-            "vectors": report["vectors"], "exit_code": report["exit_code"]}
+def _split_csv(values: list[str] | None) -> list[str] | None:
+    if not values:
+        return None
+    items: list[str] = []
+    for value in values:
+        for part in value.split(","):
+            part = part.strip()
+            if part:
+                items.append(part)
+    return items or None
+
+
+def _normalize_vectors_argv(argv: list[str] | None) -> list[str]:
+    """Allow ``sp-interop vectors [flags]`` as a shorthand for ``sp-interop vectors run [flags]``."""
+
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--config":
+            idx += 2
+            continue
+        if tok.startswith("--config=") or tok in ("--allow-dirty", "--psbtlab"):
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            return tokens
+        if tok == "vectors":
+            nxt = tokens[idx + 1] if idx + 1 < len(tokens) else None
+            if nxt not in ("run", "diff", "export", "-h", "--help"):
+                tokens.insert(idx + 1, "run")
+        return tokens
+    return tokens
+
+
+def _vectors_metadata(report: dict, json_path: Path) -> dict:
+    comparison = report.get("comparison")
+    return {
+        "run_id": report["run_id"],
+        "report": str(json_path),
+        "summary": report["summary"],
+        "comparison": {"totals": comparison["totals"]} if comparison else None,
+        "exit_code": report["exit_code"],
+    }
+
+
+def _write_text_out(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
 
 
 def _rules() -> tuple:
@@ -537,14 +633,47 @@ def _rules() -> tuple:
 
 
 def _vectors(registry: Registry, args: argparse.Namespace) -> int:
-    for provider_id in args.provider or ():
+    if args.compare_provider:
+        raise ConfigurationError("--compare-provider is planned for Phase 3 and not yet implemented")
+    providers = _split_csv(args.provider)
+    roles = _split_csv(args.role)
+    sections = _split_csv(args.section)
+    tasks = _split_csv(args.task)
+    for provider_id in providers or ():
         registry.get(provider_id)
-    baseline = _load_report(args.baseline) if args.baseline else None
-    report = run_vectors(registry, args.vectors, spec=args.spec, baseline=baseline,
-                         subjects=args.provider, judges_only=args.judges_only, rules=_rules(),
-                         artifacts_dir=registry.config.artifact_root / "v2")
-    paths = write_report(registry.config.artifact_root / "v2" / report["run_id"], report)
-    print(json.dumps(_vectors_summary(report, paths), indent=2))
+    emit = _progress if args.progress_json else None
+    artifacts_dir = registry.config.artifact_root / "v2"
+    report = run_vectors(
+        registry,
+        args.vectors,
+        providers=providers,
+        roles=roles,
+        sections=sections,
+        tasks=tasks,
+        spec=args.spec,
+        compare=args.compare,
+        judges_only=args.judges_only,
+        rules=_rules(),
+        artifacts_dir=artifacts_dir,
+        progress=emit,
+    )
+    json_path = write_vector_matrix(artifacts_dir / report["run_id"], report)
+    if args.markdown_out:
+        _write_text_out(args.markdown_out, render_markdown(report))
+    if emit is not None:
+        emit({
+            "event": "run_done",
+            "ts": _now(),
+            "run_id": report["run_id"],
+            "exit_code": report["exit_code"],
+            "report": str(json_path),
+        })
+    if args.full_json:
+        print(json.dumps(report, indent=2))
+    elif args.markdown:
+        print(render_markdown(report), end="")
+    else:
+        print(json.dumps(_vectors_metadata(report, json_path), indent=2))
     return report["exit_code"]
 
 
@@ -564,16 +693,27 @@ def _provider_check(registry: Registry, manifest_path: Path) -> int:
         return 2
     kit = [e.manifest.id for e in registry.installed() if e.manifest.kit]
     judges = vector_tier.judges_of(registry, [*kit, manifest.id])
-    report = vector_tier.run(registry, vector_tier.default_path(registry), subjects=[manifest.id],
-                         judges=judges,
-                         judges_only=not set(manifest.roles) & set(vector_tier.WORKFLOW_ROLES),
-                         rules=_rules(), artifacts_dir=registry.config.artifact_root / "v2")
-    paths = write_report(registry.config.artifact_root / "v2" / report["run_id"], report)
-    roles = vector_tier.role_verdicts(report["vectors"], entry)
+    report = vector_tier.run(
+        registry,
+        vector_tier.default_path(registry),
+        subjects=[manifest.id],
+        judges=judges,
+        judges_only=not set(manifest.roles) & set(vector_tier.WORKFLOW_ROLES),
+        rules=_rules(),
+        artifacts_dir=registry.config.artifact_root / "v2",
+    )
+    json_path = write_vector_matrix(registry.config.artifact_root / "v2" / report["run_id"], report)
+    roles = vector_tier.role_verdicts(report, entry)
     for role in hello["missing_roles"]:
         roles[role] = "missing from hello"
-    summary = {"provider": manifest.id, "hello": "ok", "missing_roles": hello["missing_roles"],
-               "roles": roles, "judges": judges, **_vectors_summary(report, paths)}
+    summary = {
+        "provider": manifest.id,
+        "hello": "ok",
+        "missing_roles": hello["missing_roles"],
+        "roles": roles,
+        "judges": judges,
+        **_vectors_metadata(report, json_path),
+    }
     print(json.dumps(summary, indent=2))
     failed = hello["missing_roles"] or any(v == "fails" for v in roles.values())
     return 1 if failed else 0
@@ -625,37 +765,77 @@ def _vector_impact(registry: Registry, args: argparse.Namespace) -> int:
         registry.get(judge_id)
     artifacts = registry.config.artifact_root / "v2"
     before, after, runner = vector_impact(
-        registry, args.before, args.after, spec=args.spec, judges=judges, judges_only=args.judges_only,
-        runner=args.runner, nest_task=args.nested_task, rules=_rules(), artifacts_dir=artifacts)
-    paths = [write_report(artifacts / report["run_id"], report)[0] for report in (before, after)]
+        registry,
+        args.before,
+        args.after,
+        spec=args.spec,
+        judges=judges,
+        judges_only=args.judges_only,
+        runner=args.runner,
+        nest_task=args.nested_task,
+        rules=_rules(),
+        artifacts_dir=artifacts,
+    )
+    paths = [write_vector_matrix(artifacts / report["run_id"], report) for report in (before, after)]
+    if args.markdown_out:
+        _write_text_out(args.markdown_out, render_markdown(after))
     if args.json:
-        print(json.dumps({"before": str(paths[0]), "after": str(paths[1]),
-                          "changes": after["vectors"]["changes"], "runner": runner}, indent=2))
+        print(json.dumps({
+            "before": str(paths[0]),
+            "after": str(paths[1]),
+            "comparison": after["comparison"],
+            "runner": runner,
+        }, indent=2))
+    elif args.markdown:
+        print(render_markdown(after), end="")
     else:
         print(render_impact(before, after, runner))
         print(f"\nReports: {paths[0]}\n         {paths[1]}")
-    return 0
+    regressions = (after.get("comparison") or {}).get("totals", {}).get("regressions", 0)
+    return 1 if regressions > 0 else 0
 
 
 def _vectors_diff(args: argparse.Namespace) -> int:
-    """Diff two vectors reports already on disk, paired by vector description."""
+    """Diff two vector reports already on disk, paired by stable vector key."""
 
     try:
-        before, after = _load_report(args.before), _load_report(args.after)
+        before, after = load_vector_report(args.before), load_vector_report(args.after)
     except InteropError as exc:
         print(f"sp-interop: {exc}", file=sys.stderr)
         return 2
-    for path, report in ((args.before, before), (args.after, after)):
-        if report["mode"] != "vectors":
-            print(f"sp-interop: {path} is a {report['mode']} report, not a vectors report", file=sys.stderr)
-            return 2
-    changes = change_summary(before, after)
+    comparison = diff_matrices(before, after)
+    if args.markdown_out:
+        _write_text_out(args.markdown_out, render_comparison_markdown(comparison))
     if args.json:
-        print(json.dumps(changes, indent=2))
+        print(json.dumps(comparison, indent=2))
+    elif args.markdown:
+        print(render_comparison_markdown(comparison), end="")
     else:
-        after = {**after, "vectors": {**after["vectors"], "changes": changes}}
-        print(render_impact(before, after))
-    return 0
+        print(render_impact(before, {**after, "comparison": comparison}))
+    return 1 if comparison["totals"]["regressions"] > 0 else 0
+
+
+def _vectors_export(args: argparse.Namespace) -> int:
+    """Export a saved ``sp-interop.vector-matrix/1`` report to Markdown (or future formats)."""
+
+    try:
+        report = load_vector_report(args.report)
+    except InteropError as exc:
+        print(f"sp-interop: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "markdown":
+        try:
+            rendered = render_markdown(report, vector_id=args.vector)
+        except InteropError as exc:
+            print(f"sp-interop: {exc}", file=sys.stderr)
+            return 2
+        if args.out:
+            _write_text_out(args.out, rendered)
+        else:
+            print(rendered, end="")
+        return 0
+    print(f"sp-interop: vectors export --format {args.format} is planned for Phase 5", file=sys.stderr)
+    return 2
 
 
 def _compare(args: argparse.Namespace) -> int:
@@ -667,13 +847,27 @@ def _compare(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
-    if args.command in ("vectors", "provider-check", "vector-impact"):
+    args = _parser().parse_args(_normalize_vectors_argv(argv))
+    if args.command == "vectors":
+        if args.vectors_command == "diff":
+            return _vectors_diff(args)
+        if args.vectors_command == "export":
+            return _vectors_export(args)
         try:
-            registry = Registry.load(REPO_ROOT, load_config(args.config),
-                                         include_psbtlab=args.psbtlab)
-            if args.command == "vectors":
-                return _vectors(registry, args)
+            config = load_config(args.config)
+            if args.allow_dirty:
+                config = replace(config, allow_dirty=True)
+            registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
+            return _vectors(registry, args)
+        except InteropError as exc:
+            print(f"sp-interop: {exc}", file=sys.stderr)
+            return 2
+    if args.command in ("provider-check", "vector-impact"):
+        try:
+            config = load_config(args.config)
+            if args.allow_dirty:
+                config = replace(config, allow_dirty=True)
+            registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
             if args.command == "vector-impact":
                 return _vector_impact(registry, args)
             return _provider_check(registry, args.manifest)

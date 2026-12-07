@@ -12,7 +12,7 @@ from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
 from bip375_interop.test_seeds import mnemonic_for
 from sp_interop import cli, vectors
 from sp_interop.contract import Result
-from sp_interop.report import validate_report
+from sp_interop.report import VECTOR_MATRIX_SCHEMA, validate_vector_matrix
 from sp_interop.roles import Role
 
 REPO = Path(__file__).resolve().parents[2]
@@ -167,75 +167,102 @@ def _installed(registry, provider_id):
 
 def test_judge_tier_over_installed_judges(registry, vector_path, vector_data):
     _installed(registry, vectors.REFERENCE)
-    report = vectors.run(registry, vector_path, judges_only=True)
-    validate_report(report)
-    assert report["mode"] == "vectors"
+    report = vectors.run(registry, vector_path, roles=[Role.JUDGE])
+    validate_vector_matrix(report)
+    assert report["schema"] == VECTOR_MATRIX_SCHEMA
     total = len(vector_data["valid"]) + len(vector_data["invalid"])
-    assert len(report["cases"]) == total
-    judges = report["vectors"]["judges"]
-    assert judges[vectors.REFERENCE] == {"agree": total, "disagree": 0, "n/a": 0,
-                                         "not comparable": 0, "error": 0}
-    for judge, counts in judges.items():
-        assert counts["error"] == 0, judge
+    assert len(report["vectors"]) == total
+    by_project = report["summary"]["by_project"]
+    assert by_project[vectors.REFERENCE] == {"pass": total, "fail": 0, "differs": 0,
+                                             "unsupported": 0, "error": 0}
+    for project_id, counts in by_project.items():
+        assert counts["error"] == 0, project_id
         assert sum(counts.values()) == total
-    by_id = {case["id"]: case for case in report["cases"]}
-    assert by_id["vector-valid-0"]["expected"] == "accept"
-    for case in report["cases"]:
-        for finding in case["findings"]:
-            assert finding["class"] == "judge-split"
-            assert finding["provider"] != vectors.REFERENCE
+    by_id = {row["id"]: row for row in report["vectors"]}
+    assert by_id["valid:0"]["expected"] == "accept"
+    assert by_id["valid:0"]["key"] == f"valid:{vector_data['valid'][0]['description']}"
+    assert by_id["valid:0"]["psbt_sha256"]
+    for row in report["vectors"]:
+        ref_cell = row["cells"][vectors.REFERENCE]
+        assert ref_cell["status"] == "pass"
 
 
 @pytest.fixture(scope="module")
 def library_report(registry, vector_path, workflow_data):
     for provider_id in (vectors.REFERENCE, "btclib", "spdk"):
         _installed(registry, provider_id)
-    return vectors.run(registry, vector_path, subjects=["btclib", "spdk"],
-                       judges=[vectors.REFERENCE])
+    return vectors.run(registry, vector_path, providers=[vectors.REFERENCE, "btclib", "spdk"])
 
 
-def _results(report, provider_id):
-    return {case["id"]: hop for case in report["cases"] if case["kind"] == "workflow"
-            for hop in case["hops"] if hop["provider"] == provider_id}
+def _workflow_cells(report, provider_id):
+    return {
+        row["workflow"]["step_id"]: row["cells"][provider_id]
+        for row in report["vectors"]
+        if row["section"] == "workflow" and provider_id in row["cells"]
+    }
 
 
 def test_btclib_role_tier(library_report):
-    hops = _results(library_report, "btclib")
+    validate_vector_matrix(library_report)
+    cells = _workflow_cells(library_report, "btclib")
     for step in ("workflow1-step2", "workflow2-step2", "workflow3-step2"):
         # The manifest always carries a sighash type and btclib adds a fallback
         # locktime; neither is in the Updater's PSBT, and the reference accepts both.
-        assert hops[step]["result"] == "differs", hops[step]
-        assert all(" extra = " in d for d in hops[step]["differences"])
-    assert hops["workflow3-step3"]["result"] == "pass"            # contribute
+        assert cells[step]["status"] == "differs", cells[step]
+        assert all(" extra = " in d for d in cells[step]["differences"])
+    assert cells["workflow3-step3"]["status"] == "pass"  # contribute
     for step in ("workflow1-step3", "workflow2-step3", "workflow3-step4", "workflow3-step5"):
         # Low-R grinding may change an ECDSA signature: differs, never fail.
-        assert hops[step]["result"] in ("pass", "differs"), hops[step]
-    for step in ("workflow1-step4", "workflow2-step4", "workflow3-step6", "workflow1-step5", "workflow2-step5", "workflow3-step7"):
-        assert hops[step]["result"] == "pass", hops[step]
-    assert library_report["vectors"]["roles"]["btclib"]["finalize"]["pass"] == 3
+        assert cells[step]["status"] in ("pass", "differs"), cells[step]
+    for step in ("workflow1-step4", "workflow2-step4", "workflow3-step6",
+                 "workflow1-step5", "workflow2-step5", "workflow3-step7"):
+        assert cells[step]["status"] == "pass", cells[step]
+    assert library_report["summary"]["by_project_role"]["btclib"]["finalize"]["pass"] == 3
+    # btclib participates as both judge and sign on sign/fail_sign static vectors.
+    dual_rows = [
+        row for row in library_report["vectors"]
+        if row["section"] in ("valid", "invalid") and row["task"] in ("sign", "fail_sign")
+    ]
+    assert dual_rows
+    for row in dual_rows:
+        assert "btclib:judge" in row["cells"]
+        assert "btclib:sign" in row["cells"]
 
 
 def test_spdk_role_tier(library_report):
-    hops = _results(library_report, "spdk")
+    cells = _workflow_cells(library_report, "spdk")
     for step in ("workflow1-step2", "workflow2-step2", "workflow3-step2"):
-        assert hops[step]["result"] in ("pass", "differs"), hops[step]
-    for step in ("workflow1-step3", "workflow2-step3", "workflow3-step3", "workflow3-step4", "workflow3-step5"):
-        assert hops[step]["result"] == "unsupported", hops[step]
-    for step in ("workflow1-step4", "workflow2-step4", "workflow3-step6", "workflow1-step5", "workflow2-step5", "workflow3-step7"):
-        assert hops[step]["result"] == "pass", hops[step]
-    creator = next(case for case in library_report["cases"] if case["id"] == "workflow1-step1")
-    assert creator["covered_by"] == "workflow1-step2" and creator["hops"] == []
+        assert cells[step]["status"] in ("pass", "differs"), cells[step]
+    for step in ("workflow1-step3", "workflow2-step3", "workflow3-step3",
+                 "workflow3-step4", "workflow3-step5"):
+        assert cells[step]["status"] == "unsupported", cells[step]
+    for step in ("workflow1-step4", "workflow2-step4", "workflow3-step6",
+                 "workflow1-step5", "workflow2-step5", "workflow3-step7"):
+        assert cells[step]["status"] == "pass", cells[step]
+    creator = next(
+        row for row in library_report["vectors"]
+        if row["section"] == "workflow" and row["workflow"]["step_id"] == "workflow1-step1"
+    )
+    assert creator["workflow"]["covered_by"] == "workflow1-step2" and creator["cells"] == {}
 
 
 def test_provider_check_on_a_judge(registry, capsys):
-    _installed(registry, "embit")
     _installed(registry, vectors.REFERENCE)
     code = cli.main(["--config", str(REPO / "interop.yaml"), "provider-check",
-                     str(REPO / "providers/embit.yaml")])
+                     str(REPO / "providers/bip375-reference.yaml")])
     out = json.loads(capsys.readouterr().out)
-    assert out["provider"] == "embit" and out["missing_roles"] == []
+    assert out["provider"] == vectors.REFERENCE and out["missing_roles"] == []
     assert out["roles"] == {"judge": "holds"}
     assert code == 0
+
+    if registry.get("embit").installed:
+        # Thin provider honesty: upstream embit exposes real validation gaps rather than faking passes.
+        embit_code = cli.main(["--config", str(REPO / "interop.yaml"), "provider-check",
+                               str(REPO / "providers/embit.yaml")])
+        embit_out = json.loads(capsys.readouterr().out)
+        assert embit_out["provider"] == "embit" and embit_out["missing_roles"] == []
+        assert embit_out["roles"] == {"judge": "fails"}
+        assert embit_code == 1
 
 
 @pytest.mark.device
@@ -243,13 +270,13 @@ def test_coldcard_signer_steps(registry, vector_path, workflow_data):
     for provider_id in (vectors.REFERENCE, "coldcard"):
         _installed(registry, provider_id)
     report = vectors.run(registry, vector_path, subjects=["coldcard"], judges=[vectors.REFERENCE])
-    hops = _results(report, "coldcard")
+    cells = _workflow_cells(report, "coldcard")
     # Global share as the sole owner; low-R ECDSA makes the signature differ.
     for step in ("workflow1-step3", "workflow2-step3"):
-        assert hops[step]["result"] in ("pass", "differs"), hops[step]
-    assert hops["workflow3-step3"]["result"] == "pass"            # contribute as test-a
-    assert hops["workflow3-step4"]["result"] == "pass"            # resolve as vector-zoo
-    assert hops["workflow3-step5"]["result"] in ("pass", "differs")
+        assert cells[step]["status"] in ("pass", "differs"), cells[step]
+    assert cells["workflow3-step3"]["status"] == "pass"  # contribute as test-a
+    assert cells["workflow3-step4"]["status"] == "pass"  # resolve as vector-zoo
+    assert cells["workflow3-step5"]["status"] in ("pass", "differs")
 
 
 def test_workflows_without_wallets_skip_the_role_tier(registry, tmp_path, capsys):
@@ -257,37 +284,55 @@ def test_workflows_without_wallets_skip_the_role_tier(registry, tmp_path, capsys
     path.write_text(json.dumps({"valid": [], "invalid": [], "workflows": [
         {"psbt": "", "description": "w: step", "task": "create", "supplementary": {}}]}))
     report = vectors.run(registry, path, subjects=["btclib"], judges=[])
-    assert report["cases"] == []
+    validate_vector_matrix(report)
+    assert report["vectors"] == []
     assert "no wallets" in capsys.readouterr().err
 
 
-class _Signer:
-    """A signer client that answers ``reset`` and replies to the signing operation with ``reply``."""
+class _FakeClient:
+    """A test client that answers ``reset``, ``judge``, and signing operations."""
 
-    def __init__(self, reply):
+    def __init__(self, reply, *, judge_reply=None):
         self.reply = reply
+        self.judge_reply = judge_reply or Result("ok", {"verdict": "accept", "reason": "ok"})
         self.operations = []
 
     def call(self, operation, payload, timeout=None):
         self.operations.append(operation)
-        return Result("ok", {}) if operation == "reset" else self.reply
+        if operation == "reset":
+            return Result("ok", {})
+        if operation == "judge":
+            return self.judge_reply
+        return self.reply
 
 
 def test_task_tier_signs_through_resolve_when_resolve_signs(monkeypatch):
-    signer = _Signer(Result("rejected", error={"class": "signer-refused", "message": "no"}))
-    manifests = {"s": SimpleNamespace(roles=(Role.SIGN,), features=()),
-                 "r": SimpleNamespace(roles=(Role.RESOLVE,), features=("resolve-signs",)),
-                 "x": SimpleNamespace(roles=(Role.RESOLVE,), features=())}
-    registry = SimpleNamespace(get=lambda provider: SimpleNamespace(manifest=manifests[provider]))
+    signer = _FakeClient(Result("rejected", error={"class": "signer-refused", "message": "no"}))
+    manifests = {
+        "s": SimpleNamespace(roles=(Role.SIGN,), features=()),
+        "r": SimpleNamespace(roles=(Role.RESOLVE,), features=("resolve-signs",)),
+        "x": SimpleNamespace(roles=(Role.RESOLVE,), features=()),
+    }
+    registry = SimpleNamespace(
+        providers={},
+        get=lambda provider: SimpleNamespace(manifest=manifests[provider], installed=True),
+    )
     monkeypatch.setattr(vectors, "_timeout", lambda registry, provider: 1)
     monkeypatch.setattr(vectors, "commitment", lambda raw: "")
-    runner = vectors.RoleRunner(SimpleNamespace(get=lambda provider: signer), registry, ["s", "r", "x"], [],
-                                [{"fingerprint": "00", "mnemonic": "m"}])
+    dispatcher = vectors.VectorDispatcher(
+        SimpleNamespace(get=lambda provider: signer),
+        registry,
+        ["s", "r", "x"],
+        eval_judges=[],
+        wallets=[{"fingerprint": "00", "mnemonic": "m"}],
+    )
     psbt = base64.b64encode(_psbt()).decode()
     vector = {"task": "fail_sign", "psbt": psbt, "description": "d", "supplementary": {"inputs": []}}
-    [(case, _)] = runner.run_tasks([vectors.Step("vector-invalid-0-sign", "invalid", vector, Role.SIGN, 0, 0)])
-    assert [hop["provider"] for hop in case["hops"]] == ["s", "r"]
+    row = dispatcher.evaluate_row(vectors._RowSpec("invalid:0", "invalid:d", "invalid", 0, vector))
+    assert list(row["cells"]) == ["s", "r"]
     assert [op for op in signer.operations if op != "reset"] == ["sp-sign", "sp-resolve"]
+    assert row["cells"]["s"]["status"] == "pass"
+    assert row["cells"]["r"]["status"] == "pass"
 
 
 def _sign_task(task, reply, monkeypatch):
@@ -297,19 +342,141 @@ def _sign_task(task, reply, monkeypatch):
     psbt = base64.b64encode(_psbt()).decode()
     vector = {"task": task, "psbt": psbt, "description": "d", "supplementary": {"inputs": []}}
     step = vectors.Step("vector-invalid-0-sign", "invalid", vector, Role.SIGN, 0, 0)
-    pool = SimpleNamespace(get=lambda provider: _Signer(reply))
-    runner = vectors.RoleRunner(pool, None, ["s"], [], [{"fingerprint": "00", "mnemonic": "m"}])
-    return runner.sign_task(step, "s")
+    registry = SimpleNamespace(
+        providers={},
+        get=lambda provider: SimpleNamespace(
+            manifest=SimpleNamespace(roles=(Role.SIGN,), features=()), installed=True
+        ),
+    )
+    pool = SimpleNamespace(get=lambda provider: _FakeClient(reply))
+    dispatcher = vectors.VectorDispatcher(
+        pool, registry, ["s"], eval_judges=[], wallets=[{"fingerprint": "00", "mnemonic": "m"}]
+    )
+    return dispatcher._eval_sign_task(step, "s", "invalid:0")
 
 
 def test_sign_task_verdicts(monkeypatch):
     refused = Result("rejected", error={"class": "signer-refused", "message": "no"})
     unsigned = Result("ok", {"psbt": base64.b64encode(_psbt()).decode()})
     signed = Result("ok", {"psbt": base64.b64encode(_psbt(input_extra=[(b"\x02" + PUB, b"\x30")])).decode()})
-    assert _sign_task("fail_sign", refused, monkeypatch).result == "pass"
-    assert _sign_task("fail_sign", signed, monkeypatch).result == "fail"
-    assert _sign_task("fail_sign", unsigned, monkeypatch).result == "differs"
-    assert _sign_task("sign", refused, monkeypatch).result == "differs"
-    assert _sign_task("sign", signed, monkeypatch).result == "pass"
-    crashed = _sign_task("sign", Result("crashed", error={"class": "x", "message": "y"}), monkeypatch)
-    assert (crashed.result, crashed.status) == ("fail", "crashed")
+    unsupported = Result("unsupported", error={"class": "unsupported", "message": "nope"})
+    crashed = Result("crashed", error={"class": "crash", "message": "boom"})
+
+    assert _sign_task("fail_sign", refused, monkeypatch)["status"] == "pass"
+    assert _sign_task("fail_sign", signed, monkeypatch)["status"] == "fail"
+    assert _sign_task("fail_sign", unsigned, monkeypatch)["status"] == "differs"
+    assert _sign_task("sign", refused, monkeypatch)["status"] == "differs"
+    assert _sign_task("sign", signed, monkeypatch)["status"] == "pass"
+    assert _sign_task("sign", unsupported, monkeypatch)["status"] == "unsupported"
+    assert _sign_task("sign", crashed, monkeypatch)["status"] == "error"
+
+
+def test_multi_role_cell_keying_and_summary(monkeypatch):
+    signed_psbt = base64.b64encode(_psbt(input_extra=[(b"\x02" + PUB, b"\x30")])).decode()
+    clients = {
+        "dual": _FakeClient(
+            Result("ok", {"psbt": signed_psbt}),
+            judge_reply=Result("ok", {"verdict": "accept", "reason": "valid"}),
+        ),
+        "onlyjudge": _FakeClient(
+            Result("unsupported", error={"class": "unsupported", "message": "no sign"}),
+            judge_reply=Result("ok", {"verdict": "reject", "reason": "bad"}),
+        ),
+    }
+    manifests = {
+        "dual": SimpleNamespace(roles=(Role.JUDGE, Role.SIGN), features=()),
+        "onlyjudge": SimpleNamespace(roles=(Role.JUDGE,), features=()),
+    }
+    registry = SimpleNamespace(
+        providers={},
+        get=lambda pid: SimpleNamespace(manifest=manifests[pid], installed=True),
+    )
+    monkeypatch.setattr(vectors, "_timeout", lambda registry, pid: 1)
+    monkeypatch.setattr(vectors, "commitment", lambda raw: "")
+    monkeypatch.setattr(vectors, "collect_votes", lambda pool, judges, payload: [])
+    dispatcher = vectors.VectorDispatcher(
+        SimpleNamespace(get=lambda pid: clients[pid]),
+        registry,
+        ["dual", "onlyjudge"],
+        eval_judges=[],
+        wallets=[{"fingerprint": "00", "mnemonic": "m"}],
+    )
+    vector = {
+        "task": "sign",
+        "psbt": base64.b64encode(_psbt()).decode(),
+        "description": "sign valid",
+        "supplementary": {"inputs": []},
+    }
+    row = dispatcher.evaluate_row(vectors._RowSpec("valid:0", "valid:sign valid", "valid", 0, vector))
+    assert set(row["cells"]) == {"dual:judge", "dual:sign", "onlyjudge"}
+    assert row["cells"]["dual:judge"]["status"] == "pass"
+    assert row["cells"]["dual:sign"]["status"] == "pass"
+    assert row["cells"]["onlyjudge"]["status"] == "fail"
+
+    summary = vectors._build_summary([row], ["dual", "onlyjudge"])
+    assert summary["by_project"]["dual"]["pass"] == 2
+    assert summary["by_project"]["onlyjudge"]["fail"] == 1
+    assert summary["by_project_role"]["dual"]["judge"]["pass"] == 1
+    assert summary["by_project_role"]["dual"]["sign"]["pass"] == 1
+    assert summary["by_project_role"]["onlyjudge"]["judge"]["fail"] == 1
+    assert summary["unmatched_findings"] == 1
+
+
+def test_vectors_cli_filtering_shorthand_and_progress_json(registry, vector_path, capsys):
+    _installed(registry, vectors.REFERENCE)
+    code = cli.main([
+        "--config", str(REPO / "interop.yaml"),
+        "vectors",
+        "--vectors", str(vector_path),
+        "--provider", vectors.REFERENCE,
+        "--role", "judge",
+        "--section", "valid",
+        "--task", "finalize",
+        "--progress-json",
+        "--full-json",
+    ])
+    captured = capsys.readouterr()
+    assert code == 0
+    report = json.loads(captured.out)
+    validate_vector_matrix(report)
+    assert report["vectors"]
+    assert all(row["section"] == "valid" and row["task"] == "finalize" for row in report["vectors"])
+
+    events = [json.loads(line) for line in captured.err.splitlines() if line.strip().startswith("{")]
+    assert events[0]["event"] == "run_start"
+    assert events[0]["workflow"] == "vectors"
+    assert events[0]["total"] == len(report["vectors"])
+    cell_events = [e for e in events if e["event"] == "cell_done"]
+    assert len(cell_events) == len(report["vectors"])
+    assert events[-1]["event"] == "run_done"
+    assert events[-1]["exit_code"] == 0
+    assert Path(events[-1]["report"]).is_file()
+
+    # Explicit `vectors run` returns compact metadata by default.
+    code2 = cli.main([
+        "--config", str(REPO / "interop.yaml"),
+        "vectors", "run",
+        "--vectors", str(vector_path),
+        "--provider", vectors.REFERENCE,
+        "--section", "valid",
+        "--task", "finalize",
+        "--json",
+    ])
+    assert code2 == 0
+    meta = json.loads(capsys.readouterr().out)
+    assert set(meta) == {"run_id", "report", "summary", "comparison", "exit_code"}
+    assert meta["comparison"] is None
+    assert meta["exit_code"] == 0
+
+    # Unimplemented --compare-provider and unknown provider fail cleanly with exit code 2.
+    assert cli.main([
+        "--config", str(REPO / "interop.yaml"),
+        "vectors", "--compare-provider", "btclib@HEAD",
+    ]) == 2
+    assert "Phase 3" in capsys.readouterr().err
+
+    assert cli.main([
+        "--config", str(REPO / "interop.yaml"),
+        "vectors", "--provider", "does-not-exist",
+    ]) == 2
+    assert "does-not-exist" in capsys.readouterr().err

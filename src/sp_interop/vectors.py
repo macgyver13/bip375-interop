@@ -1,27 +1,25 @@
-"""Tier 0: the BIP-375 test vectors against every installed provider.
+"""Unified BIP-375 vector matrix evaluation (``sp-interop.vector-matrix/1``).
 
-Three parts. In the judge tier every judge votes on every ``valid`` and ``invalid``
-vector. In the task tier every ``sign`` and ``fail_sign`` vector goes to every
-provider that claims ``sign``, or whose ``resolve`` also signs, holding the vector wallet: it must refuse the second,
-and should sign the first or say why it will not. In the role tier each ``workflows`` step is replayed against
-every provider that claims the step's role, and the result is compared semantically
-with the step's expected PSBT (or transaction). All produce ordinary report cases,
-so the GUI and the findings rules read them like any other run.
+A single task-driven dispatcher evaluates every vector row (``valid``, ``invalid``,
+and ``workflow``) across every installed applicable project (judges, coordinators,
+signers, finalizers, extractors) and emits one normalized ``Vector x Project`` matrix
+matching ``docs/contract.md``.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import secrets
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from embit.transaction import Transaction
 
-from bip375_interop.checkouts import inspect_checkout
 from bip375_interop.errors import InteropError
 from bip375_interop.psbt_maps import PsbtMap, parse_psbt
 
@@ -30,13 +28,16 @@ from .commitment import commitment
 from .contract import ProviderClient, Result
 from .findings import Finding
 from .manifest import ProviderEntry, Registry
-from .report import build_report
+from .report import CELL_STATUSES, VECTOR_MATRIX_SCHEMA, validate_vector_matrix
 from .roles import Role, operation_for
+from .source import source_of
 
 VECTORS_FILE = Path("bip-0375/bip375_test_vectors.json")
 REFERENCE = "bip375-reference"
 WORKFLOW_ROLES = (Role.CREATE, Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN, Role.FINALIZE, Role.EXTRACT)
-RESULTS = ("pass", "differs", "fail", "unsupported")
+VECTOR_ROLES = (Role.JUDGE, *WORKFLOW_ROLES)
+SECTIONS = ("valid", "invalid", "workflow")
+RESULTS = CELL_STATUSES
 DEVICE_TIMEOUT = 300
 
 # PSBT key types this module reads, by map.
@@ -52,7 +53,7 @@ _SIGNATURES = (_IN_PARTIAL_SIG, _IN_TAP_KEY_SIG)
 
 
 class VectorError(InteropError):
-    """A vector step the harness cannot express as a provider request."""
+    """A vector step or file the harness cannot load or express as a provider request."""
 
 
 # Semantic comparison
@@ -143,8 +144,18 @@ def load_vectors(path: Path) -> dict:
         vectors = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         raise VectorError(f"cannot read vectors {path}: {exc}") from exc
+    if not isinstance(vectors, dict):
+        raise VectorError(f"vectors file {path} must contain a JSON object")
     hoist_task(vectors)
     return vectors
+
+
+def psbt_sha256(vector: Mapping[str, Any]) -> str:
+    """Deterministic SHA-256 over a vector's input PSBT and expected PSBT/tx."""
+
+    expected = vector.get("expected") or {}
+    text = "\n".join((vector.get("psbt", ""), expected.get("psbt", ""), expected.get("tx", "")))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -174,7 +185,7 @@ def workflow_steps(vectors: Mapping[str, Any]) -> list[Step]:
 
     steps: list[Step] = []
     counts: dict[str, int] = {}
-    for vector in vectors["workflows"]:
+    for vector in vectors.get("workflows", []):
         name = vector["description"].split(":", 1)[0]
         counts[name] = counts.get(name, 0) + 1
         workflow = list(counts).index(name) + 1
@@ -225,7 +236,6 @@ def manifest_from_psbt(raw: bytes) -> dict:
     for index, item in enumerate(psbt.inputs):
         utxo = item.get(bytes([_IN_WITNESS_UTXO]))
         if utxo is None:
-            # TODO: a non_witness_utxo-only input needs prev_tx_hex and an output lookup.
             raise VectorError(f"input {index} has no witness UTXO")
         script_length = utxo[8]
         inp = {
@@ -270,7 +280,7 @@ def step_wallet(step: Step, wallets: Sequence[Mapping[str, str]]) -> str:
     psbt = parse_psbt(base64.b64decode(step.vector["psbt"]))
     by_fingerprint = {wallet["fingerprint"]: wallet["mnemonic"] for wallet in wallets}
     owners = set()
-    for held in step.vector["supplementary"]["inputs"]:
+    for held in (step.vector.get("supplementary") or {}).get("inputs", []):
         if not held.get("private_key"):
             continue
         item = psbt.inputs[held["input_index"]]
@@ -295,8 +305,8 @@ def task_steps(vectors: Mapping[str, Any]) -> list[Step]:
     """The ``sign`` and ``fail_sign`` vectors, as signer steps."""
 
     return [Step(f"vector-{kind}-{index}-sign", kind, vector, Role.SIGN, 0, index)
-            for kind in ("valid", "invalid") for index, vector in enumerate(vectors[kind])
-            if vector["task"] in ("sign", "fail_sign")]
+            for kind in ("valid", "invalid") for index, vector in enumerate(vectors.get(kind, []))
+            if vector.get("task") in ("sign", "fail_sign")]
 
 
 def step_needs(step: Step) -> tuple[tuple[Role, ...], tuple[str, ...]]:
@@ -314,7 +324,7 @@ def step_needs(step: Step) -> tuple[tuple[Role, ...], tuple[str, ...]]:
         features.append("global-share")
     if adds_input:
         features.append("per-input-share")
-    held = [inp for inp in step.vector["supplementary"]["inputs"] if inp.get("private_key")]
+    held = [inp for inp in (step.vector.get("supplementary") or {}).get("inputs", []) if inp.get("private_key")]
     if len(held) < len(after.inputs):
         features.append("co-owner")
     if step.role is Role.RESOLVE and (adds_global or adds_input
@@ -387,307 +397,7 @@ def collect_votes(pool: Pool, judges: Sequence[str], payload: Mapping[str, Any])
     return votes
 
 
-def _split(votes: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[str]]:
-    accepting = [vote["judge"] for vote in votes if vote["verdict"] == "accept"]
-    rejecting = [vote["judge"] for vote in votes if vote["verdict"] == "reject"]
-    return accepting, rejecting
-
-
-def split_findings(case_id: str, votes: Sequence[Mapping[str, Any]], expected: str | None,
-                   provider: str | None = None, role: str = "judge", hop: int = 1) -> list[Finding]:
-    """One ``judge-split`` per judge on the wrong side of a split vote.
-
-    The right side is ``expected`` when the vector fixes it, otherwise the reference
-    judge's verdict, otherwise the majority. A split on a provider's output is
-    attributed to that provider (``provider``); a split on a vector to the judge.
-    """
-
-    accepting, rejecting = _split(votes)
-    if not (accepting and rejecting):
-        return []
-    if expected is None:
-        expected = next((v["verdict"] for v in votes if v["judge"] == REFERENCE
-                         and v["verdict"] in ("accept", "reject")), None)
-    if expected is None:
-        expected = "accept" if len(accepting) >= len(rejecting) else "reject"
-    agreeing, dissenting = (accepting, rejecting) if expected == "accept" else (rejecting, accepting)
-    reasons = {vote["judge"]: vote["reason"] for vote in votes}
-    verb = "rejects" if expected == "accept" else "accepts"
-    return [Finding("judge-split", provider or judge, role, hop,
-                    f"{case_id}: {judge} {verb} ({reasons[judge]}); {', '.join(agreeing)} {expected}",
-                    case_id)
-            for judge in dissenting]
-
-
-# Judge tier
-
-
-def judge_case(kind: str, index: int, vector: Mapping[str, Any], pool: Pool,
-               judges: Sequence[str]) -> tuple[dict, list[Finding]]:
-    case_id = f"vector-{kind}-{index}"
-    task = vector.get("task")
-    stage = "finalize" if task == "finalize" else "sign"
-    # A `checks` list scopes a vector to some checks. An invalid PSBT must still be rejected
-    # by a complete validator, but a valid one may fail checks outside its scope.
-    comparable = "checks" not in vector or kind == "invalid"
-    expected = ("accept" if kind == "valid" else "reject") if comparable else "not comparable"
-    votes = collect_votes(pool, judges, {"psbt": vector["psbt"], "stage": stage})
-    for vote in votes:
-        if vote["verdict"] == "error":
-            vote["agreement"] = "error"
-        elif vote["verdict"] not in ("accept", "reject"):
-            vote["agreement"] = "n/a"
-        elif not comparable:
-            vote["agreement"] = "not comparable"
-        else:
-            vote["agreement"] = "agree" if vote["verdict"] == expected else "disagree"
-    found = []
-    for vote in votes:
-        if vote["verdict"] == "error":
-            found.append(Finding("provider-error", vote["judge"], "judge", 1, vote["reason"], case_id))
-    found += split_findings(case_id, votes, expected if comparable else None)
-    accepting, rejecting = _split(votes)
-    if kind == "valid" and comparable and rejecting and not accepting:
-        found.append(Finding("all-judges-reject", ",".join(rejecting), "judge", 1,
-                             f"{case_id}: every voting judge rejects a valid vector", case_id))
-    case = {
-        "id": case_id, "seed": None, "spec": None, "kind": kind,
-        "label": f"BIP-375 {kind} vector {index}: {_clip(vector['description'])}",
-        "description": vector["description"], "task": task, "expected": expected,
-        "checks": vector.get("checks"),
-        "hops": [{"n": 1, "role": "judge", "operation": "judge", "provider": None, "stage": stage,
-                  "status": "ok", "artifact": None, "invariants": {"ok": True, "failures": []},
-                  "votes": votes}],
-        "final": None,
-    }
-    return case, found
-
-
-# Role tier
-
-
-@dataclass
-class _Hop:
-    provider: str
-    role: Role
-    result: str
-    status: str
-    reason: str | None = None
-    differences: tuple[str, ...] = ()
-    output: Mapping[str, Any] | None = None
-
-
-class RoleRunner:
-    def __init__(self, pool: Pool, registry: Registry, subjects: Sequence[str],
-                 judges: Sequence[str], wallets: Sequence[Mapping[str, str]],
-                 artifacts: Path | None = None) -> None:
-        self.pool = pool
-        self.registry = registry
-        self.subjects = subjects
-        self.judges = judges
-        self.wallets = wallets
-        self.artifacts = artifacts
-        self.task_operations: dict[str, str] = {}
-
-    def run(self, steps: Sequence[Step]) -> list[tuple[dict, list[Finding]]]:
-        results = []
-        for position, step in enumerate(steps):
-            if step.role is None:
-                covered = next((s.id for s in steps[position + 1:] if s.workflow == step.workflow), None)
-                results.append(({
-                    "id": step.id, "seed": None, "spec": None, "kind": "workflow",
-                    "label": step.label, "description": step.vector["description"], "task": step.task,
-                    "covered_by": covered, "hops": [], "final": None,
-                }, []))
-                continue
-            results.append(self.step_case(step))
-        return results
-
-    def run_tasks(self, steps: Sequence[Step]) -> list[tuple[dict, list[Finding]]]:
-        for provider_id in self.subjects:
-            manifest = self.registry.get(provider_id).manifest
-            if Role.SIGN in manifest.roles:
-                self.task_operations[provider_id] = operation_for(Role.SIGN)
-            elif Role.RESOLVE in manifest.roles and "resolve-signs" in manifest.features:
-                # A sole-owner signer (SeedSigner) only resolves, and its resolve also signs.
-                self.task_operations[provider_id] = operation_for(Role.RESOLVE)
-        signers = list(self.task_operations)
-        results = []
-        for step in steps:
-            case, found = self.step_case(step, signers, self.sign_task)
-            case.update(kind="task", label=f"BIP-375 {step.workflow} vector {step.step_no} ({step.task}): "
-                                            f"{_clip(step.vector['description'])}")
-            results.append((case, found))
-        return results
-
-    def step_case(self, step: Step, subjects: Sequence[str] | None = None,
-                  play=None) -> tuple[dict, list[Finding]]:
-        hops: list[dict] = []
-        found: list[Finding] = []
-        for provider_id in self.subjects if subjects is None else subjects:
-            hop = (play or self.play)(step, provider_id)
-            n = len(hops) + 1
-            entry = {"n": n, "role": step.role.value, "operation": operation_for(step.role),
-                     "provider": provider_id, "status": hop.status, "result": hop.result,
-                     "reason": hop.reason, "differences": list(hop.differences),
-                     "artifact": None, "invariants": {"ok": True, "failures": []}, "votes": []}
-            if hop.output is not None and "psbt" in hop.output:
-                entry["votes"] = hop.output["votes"]
-                entry["artifact"] = self._write(step, n, hop, hop.output["psbt"], "psbt")
-            elif hop.output is not None and "tx" in hop.output:
-                entry["artifact"] = self._write(step, n, hop, hop.output["tx"], "tx")
-            if hop.result == "fail":
-                if hop.status != "ok":
-                    found.append(Finding("provider-error", provider_id, step.role.value, n,
-                                         f"{step.id}: {hop.reason}", step.id))
-                else:
-                    entry["invariants"] = {"ok": False, "failures": [hop.reason]}
-                    found.append(Finding("invariant-violation", provider_id, step.role.value, n,
-                                         f"{step.id}: {hop.reason}", step.id))
-            found += split_findings(step.id, entry["votes"], None, provider_id, step.role.value, n)
-            hops.append(entry)
-        case = {"id": step.id, "seed": None, "spec": None, "kind": "workflow", "label": step.label,
-                "description": step.vector["description"], "task": step.task,
-                "hops": hops, "final": None}
-        return case, found
-
-    def play(self, step: Step, provider_id: str) -> _Hop:
-        role = step.role
-        manifest = self.registry.get(provider_id).manifest
-        if role not in manifest.roles:
-            return _Hop(provider_id, role, "unsupported", "unsupported", f"does not claim {role.value}")
-        client = self.pool.get(provider_id)
-        if isinstance(client, Result):
-            return _Hop(provider_id, role, "fail", client.status, _error_text(client))
-        timeout = _timeout(self.registry, provider_id)
-        expected = step.vector["expected"]
-        try:
-            if role is Role.CREATE:
-                payload = {"manifest": manifest_from_psbt(base64.b64decode(expected["psbt"]))}
-            elif role in (Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN):
-                needed_roles, needed_features = step_needs(step)
-                missing = [r.value for r in needed_roles if r not in manifest.roles]
-                features = client.capabilities.get("features", [])
-                missing += [f for f in needed_features if f not in features]
-                if missing:
-                    return _Hop(provider_id, role, "unsupported", "unsupported",
-                                f"needs {', '.join(missing)}")
-                reset = client.call("reset", {"mnemonic": step_wallet(step, self.wallets),
-                                              "network": "regtest"}, timeout=timeout)
-                if not reset.ok:
-                    return _Hop(provider_id, role, "fail", reset.status, "reset " + _error_text(reset))
-                payload = {"psbt": step.vector["psbt"],
-                           "commitment": commitment(base64.b64decode(step.vector["psbt"]))}
-            else:
-                payload = {"psbt": step.vector["psbt"]}
-        except VectorError as exc:
-            return _Hop(provider_id, role, "unsupported", "unsupported", str(exc))
-        result = client.call(operation_for(role), payload, timeout=timeout)
-        if result.status == "unsupported":
-            return _Hop(provider_id, role, "unsupported", "unsupported", _error_text(result))
-        if not result.ok:
-            return _Hop(provider_id, role, "fail", result.status, _error_text(result))
-        output = dict(result.output or {})
-        if role is Role.EXTRACT:
-            return self._extracted(step, provider_id, output)
-        return self._judged(step, provider_id, output)
-
-    def sign_task(self, step: Step, provider_id: str) -> _Hop:
-        """Sign a ``sign`` or ``fail_sign`` vector holding its wallet: sign the first, refuse the second."""
-
-        client = self.pool.get(provider_id)
-        if isinstance(client, Result):
-            return _Hop(provider_id, Role.SIGN, "fail", client.status, _error_text(client))
-        timeout = _timeout(self.registry, provider_id)
-        try:
-            mnemonic = step_wallet(step, self.wallets)
-        except VectorError:
-            # The vector names no key a wallet holds (often its point): hold the first wallet,
-            # which also owns the vectors' silent payment keys.
-            mnemonic = self.wallets[0]["mnemonic"]
-        reset = client.call("reset", {"mnemonic": mnemonic, "network": "regtest"}, timeout=timeout)
-        if not reset.ok:
-            return _Hop(provider_id, Role.SIGN, "fail", reset.status, "reset " + _error_text(reset))
-        raw = base64.b64decode(step.vector["psbt"])
-        operation = self.task_operations.get(provider_id, operation_for(Role.SIGN))
-        result = client.call(operation, {"psbt": step.vector["psbt"], "commitment": commitment(raw)},
-                             timeout=timeout)
-        must_sign = step.task == "sign"
-        if result.status == "unsupported":
-            return _Hop(provider_id, Role.SIGN, "unsupported", "unsupported", _error_text(result))
-        if result.status == "rejected":
-            if must_sign:
-                # `sign` names a valid snapshot, not one every signer must sign as is: one may
-                # wait for output scripts, say. Recorded, not failed.
-                return _Hop(provider_id, Role.SIGN, "differs", "ok", "refused a valid vector: " + _error_text(result))
-            return _Hop(provider_id, Role.SIGN, "pass", "ok", "refused: " + _error_text(result))
-        if not result.ok:
-            return _Hop(provider_id, Role.SIGN, "fail", result.status, _error_text(result))
-        output = dict(result.output or {})
-        try:
-            signed = _signature_count(parse_psbt(base64.b64decode(output["psbt"]))) > _signature_count(parse_psbt(raw))
-        except Exception as exc:  # noqa: BLE001 - an unparseable result is a failure
-            return _Hop(provider_id, Role.SIGN, "fail", "ok", f"output does not parse: {exc}")
-        output["votes"] = collect_votes(self.pool, self.judges, {"psbt": output["psbt"], "stage": "sign"})
-        if not must_sign:
-            if signed:
-                return _Hop(provider_id, Role.SIGN, "fail", "ok", "signed a vector it must refuse", output=output)
-            return _Hop(provider_id, Role.SIGN, "differs", "ok",
-                        "returned the PSBT without refusing or signing", output=output)
-        reference = next((v for v in output["votes"] if v["judge"] == REFERENCE), None)
-        if reference is not None and reference["verdict"] == "reject":
-            return _Hop(provider_id, Role.SIGN, "fail", "ok",
-                        f"{REFERENCE} rejects the output: {reference['reason']}", output=output)
-        return _Hop(provider_id, Role.SIGN, "pass", "ok", None if signed else "added no signature", output=output)
-
-    def _extracted(self, step: Step, provider_id: str, output: dict) -> _Hop:
-        tx, want = output.get("tx", ""), step.vector["expected"]["tx"]
-        if tx == want:
-            return _Hop(provider_id, Role.EXTRACT, "pass", "ok", output=output)
-        try:
-            same_txid = txid(tx) == txid(want)
-        except Exception:  # noqa: BLE001 - an unparseable transaction is a failure
-            same_txid = False
-        if same_txid:
-            return _Hop(provider_id, Role.EXTRACT, "differs", "ok",
-                        "same txid, different witness", output=output)
-        return _Hop(provider_id, Role.EXTRACT, "fail", "ok",
-                    "extracted transaction differs from expected tx", output=output)
-
-    def _judged(self, step: Step, provider_id: str, output: dict) -> _Hop:
-        role = step.role
-        try:
-            differences = tuple(str(d) for d in compare(
-                base64.b64decode(step.vector["expected"]["psbt"]), base64.b64decode(output["psbt"])))
-        except Exception as exc:  # noqa: BLE001 - an unparseable result is a failure
-            return _Hop(provider_id, role, "fail", "ok", f"output does not parse: {exc}")
-        output["votes"] = collect_votes(self.pool, self.judges,
-                                        {"psbt": output["psbt"], "stage": role.value})
-        reference = next((v for v in output["votes"] if v["judge"] == REFERENCE), None)
-        verdict = reference["verdict"] if reference is not None else None
-        if verdict == "reject":
-            return _Hop(provider_id, role, "fail", "ok",
-                        f"{REFERENCE} rejects the output: {reference['reason']}", differences, output)
-        if not differences:
-            return _Hop(provider_id, role, "pass", "ok", output=output)
-        if verdict == "accept":
-            return _Hop(provider_id, role, "differs", "ok",
-                        f"{len(differences)} field difference(s), {REFERENCE} accepts",
-                        differences, output)
-        return _Hop(provider_id, role, "fail", "ok",
-                    f"{len(differences)} field difference(s) and no reference verdict",
-                    differences, output)
-
-    def _write(self, step: Step, n: int, hop: _Hop, value: str, suffix: str) -> str | None:
-        if self.artifacts is None:
-            return None
-        path = self.artifacts / step.id / f"{n:02d}-{hop.role.value}-{hop.provider}.{suffix}"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(value + "\n")
-        return str(path)
-
-
-# The run
+# Provider selection helpers
 
 
 def judges_of(registry: Registry, only: Iterable[str] | None = None) -> list[str]:
@@ -708,129 +418,723 @@ def role_subjects(registry: Registry, only: Iterable[str] | None = None) -> list
             and (allowed is None or entry.manifest.id in allowed)]
 
 
-def summary_block(path: Path, vectors: Mapping[str, Any], cases: Sequence[Mapping[str, Any]],
-                  subjects: Sequence[str], judges: Sequence[str]) -> dict:
-    roles: dict[str, dict[str, dict[str, int]]] = {
-        provider: {role.value: dict.fromkeys(RESULTS, 0) for role in WORKFLOW_ROLES}
-        for provider in subjects
-    }
-    agreement = {judge: dict.fromkeys(("agree", "disagree", "n/a", "not comparable", "error"), 0)
-                 for judge in judges}
-    for case in cases:
-        for hop in case["hops"]:
-            if case["kind"] in ("workflow", "task"):
-                roles[hop["provider"]][hop["role"]][hop["result"]] += 1
-            else:
-                for vote in hop["votes"]:
-                    agreement[vote["judge"]][vote["agreement"]] += 1
-    return {"path": str(path), "version": vectors.get("version"), "roles": roles, "judges": agreement}
+def vector_subjects(registry: Registry, only: Iterable[str] | None = None,
+                    roles: Iterable[Role] | None = None) -> list[str]:
+    """Installed providers claiming at least one vector-applicable role."""
 
-
-def role_verdicts(block: Mapping[str, Any], entry: ProviderEntry) -> dict[str, str]:
-    """For each role the manifest claims: holds, fails or untested."""
-
-    verdicts = {}
-    provider = entry.manifest.id
-    for role in entry.manifest.roles:
-        if role is Role.JUDGE:
-            counts = block["judges"].get(provider)
-            if counts is None or not (counts["agree"] + counts["disagree"]):
-                verdicts[role.value] = "untested"
-            else:
-                verdicts[role.value] = "fails" if counts["disagree"] or counts["error"] else "holds"
+    allowed = set(only) if only is not None else None
+    wanted_roles = set(roles) if roles is not None else set(VECTOR_ROLES)
+    result = []
+    for entry in registry.installed():
+        pid = entry.manifest.id
+        if allowed is not None and pid not in allowed:
             continue
-        counts = block["roles"].get(provider, {}).get(role.value)
-        if counts is None or not (counts["pass"] + counts["differs"] + counts["fail"]):
+        provider_roles = set(entry.manifest.roles)
+        # A sole-owner resolve-signs provider (SeedSigner) participates in Role.SIGN task vectors.
+        if Role.RESOLVE in provider_roles and "resolve-signs" in entry.manifest.features:
+            provider_roles.add(Role.SIGN)
+        if provider_roles & wanted_roles:
+            result.append(pid)
+    return result
+
+
+def _sign_operation(entry: ProviderEntry) -> str | None:
+    """Operation a provider uses for ``sign`` / ``fail_sign`` task vectors, or None."""
+
+    if Role.SIGN in entry.manifest.roles:
+        return operation_for(Role.SIGN)
+    if Role.RESOLVE in entry.manifest.roles and "resolve-signs" in entry.manifest.features:
+        return operation_for(Role.RESOLVE)
+    return None
+
+
+def _cell(status: str, role: str, operation: str, reason: str | None = None, *,
+          differences: Sequence[str] = (), artifact: str | None = None,
+          votes: Sequence[Mapping[str, Any]] = (), rule_ids: Sequence[str] = (),
+          finding_rule: str | None = None) -> dict[str, Any]:
+    return {
+        "status": status,
+        "role": role,
+        "operation": operation,
+        "reason": reason,
+        "differences": list(differences),
+        "artifact": artifact,
+        "votes": [dict(v) for v in votes],
+        "rule_ids": list(rule_ids),
+        "finding_rule": finding_rule,
+    }
+
+
+def cell_project(cell_key: str) -> str:
+    """Extract the project id from a matrix cell key (``<project>`` or ``<project>:<role>``)."""
+
+    return cell_key.split(":", 1)[0]
+
+
+# Unified task-driven dispatcher
+
+
+@dataclass(frozen=True)
+class _RowSpec:
+    id: str
+    key: str
+    section: str
+    index: int
+    vector: Mapping[str, Any]
+    step: Step | None = None
+    covered_by: str | None = None
+
+
+class VectorDispatcher:
+    """Single task-driven dispatcher evaluating every vector row across all applicable projects."""
+
+    def __init__(
+        self,
+        pool: Pool,
+        registry: Registry,
+        projects: Sequence[str],
+        *,
+        roles: Iterable[Role] | None = None,
+        judge_projects: Sequence[str] | None = None,
+        workflow_projects: Sequence[str] | None = None,
+        eval_judges: Sequence[str] | None = None,
+        wallets: Sequence[Mapping[str, str]] = (),
+        artifacts: Path | None = None,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.pool = pool
+        self.registry = registry
+        self.projects = list(dict.fromkeys(projects))
+        self.judge_projects = set(judge_projects) if judge_projects is not None else set(self.projects)
+        self.workflow_projects = set(workflow_projects) if workflow_projects is not None else set(self.projects)
+        self.active_roles = set(roles) if roles is not None else set(VECTOR_ROLES)
+        # Judges used to validate provider outputs on sign/workflow steps:
+        # prefer selected judges, always ensuring bip375-reference is included when installed.
+        if eval_judges is not None:
+            self.eval_judges = list(dict.fromkeys(eval_judges))
+        else:
+            selected_judges = [p for p in self.projects if p in self.judge_projects and Role.JUDGE in registry.get(p).manifest.roles]
+            if REFERENCE in registry.providers and registry.get(REFERENCE).installed and REFERENCE not in selected_judges:
+                selected_judges = [REFERENCE, *selected_judges]
+            self.eval_judges = selected_judges
+        self.wallets = list(wallets)
+        self.artifacts = artifacts
+        self.progress = progress
+
+    def _emit_cell(self, vector_id: str, project_id: str, cell: Mapping[str, Any]) -> None:
+        if self.progress is not None:
+            self.progress({
+                "event": "cell_done",
+                "ts": _now(),
+                "vector_id": vector_id,
+                "project": project_id,
+                "role": cell["role"],
+                "status": cell["status"],
+            })
+
+    def evaluate_row(self, row: _RowSpec) -> dict[str, Any]:
+        if row.section == "workflow":
+            return self._evaluate_workflow_row(row)
+        return self._evaluate_static_row(row)
+
+    def _evaluate_static_row(self, row: _RowSpec) -> dict[str, Any]:
+        vector = row.vector
+        task = vector.get("task")
+        comparable = "checks" not in vector or row.section == "invalid"
+        if not comparable:
+            expected = "not_comparable"
+        else:
+            expected = "accept" if row.section == "valid" else "reject"
+        stage = "finalize" if task == "finalize" else "sign"
+
+        # Determine applicable (project_id, role) tasks on this vector row.
+        planned: list[tuple[str, Role]] = []
+        for pid in self.projects:
+            entry = self.registry.get(pid)
+            if pid in self.judge_projects and Role.JUDGE in self.active_roles and Role.JUDGE in entry.manifest.roles:
+                planned.append((pid, Role.JUDGE))
+            if (pid in self.workflow_projects
+                    and Role.SIGN in self.active_roles
+                    and task in ("sign", "fail_sign")
+                    and self.wallets
+                    and _sign_operation(entry) is not None):
+                planned.append((pid, Role.SIGN))
+
+        role_counts: dict[str, int] = {}
+        for pid, _ in planned:
+            role_counts[pid] = role_counts.get(pid, 0) + 1
+
+        cells: dict[str, dict[str, Any]] = {}
+        for pid, role in planned:
+            key = f"{pid}:{role.value}" if role_counts[pid] > 1 else pid
+            if role is Role.JUDGE:
+                cell = self._eval_judge(pid, vector["psbt"], stage, expected)
+            else:
+                step = Step(f"vector-{row.section}-{row.index}-sign", row.section, vector, Role.SIGN, 0, row.index)
+                cell = self._eval_sign_task(step, pid, row.id)
+            cells[key] = cell
+            self._emit_cell(row.id, pid, cell)
+
+        return {
+            "id": row.id,
+            "key": row.key,
+            "section": row.section,
+            "index": row.index,
+            "description": vector["description"],
+            "task": task,
+            "expected": expected,
+            "checks": vector.get("checks"),
+            "workflow": None,
+            "psbt_sha256": psbt_sha256(vector),
+            "rule_ids": [],
+            "cells": cells,
+        }
+
+    def _evaluate_workflow_row(self, row: _RowSpec) -> dict[str, Any]:
+        step = row.step
+        assert step is not None
+        vector = row.vector
+        workflow_meta = {
+            "name": step.workflow,
+            "workflow_no": step.workflow_no,
+            "step_no": step.step_no,
+            "step_id": step.id,
+            "role": step.role.value if step.role is not None else None,
+            "covered_by": row.covered_by,
+        }
+        if step.role is None:
+            return {
+                "id": row.id,
+                "key": row.key,
+                "section": "workflow",
+                "index": row.index,
+                "description": vector["description"],
+                "task": step.task,
+                "expected": "covered",
+                "checks": vector.get("checks"),
+                "workflow": workflow_meta,
+                "psbt_sha256": psbt_sha256(vector),
+                "rule_ids": [],
+                "cells": {},
+            }
+
+        cells: dict[str, dict[str, Any]] = {}
+        if step.role in self.active_roles and self.wallets:
+            workflow_projects = [
+                pid for pid in self.projects
+                if pid in self.workflow_projects and set(self.registry.get(pid).manifest.roles) & set(WORKFLOW_ROLES)
+            ]
+            for pid in workflow_projects:
+                cell = self._eval_workflow_step(step, pid, row.id)
+                cells[pid] = cell
+                self._emit_cell(row.id, pid, cell)
+
+        return {
+            "id": row.id,
+            "key": row.key,
+            "section": "workflow",
+            "index": row.index,
+            "description": vector["description"],
+            "task": step.task,
+            "expected": "match",
+            "checks": vector.get("checks"),
+            "workflow": workflow_meta,
+            "psbt_sha256": psbt_sha256(vector),
+            "rule_ids": [],
+            "cells": cells,
+        }
+
+    def _eval_judge(self, provider_id: str, psbt_b64: str, stage: str, expected: str) -> dict[str, Any]:
+        client = self.pool.get(provider_id)
+        result = client if isinstance(client, Result) else client.call("judge", {"psbt": psbt_b64, "stage": stage})
+        if not result.ok:
+            if result.status == "unsupported":
+                return _cell("unsupported", "judge", "judge", _error_text(result))
+            return _cell("error", "judge", "judge", _error_text(result))
+        output = result.output or {}
+        verdict = output.get("verdict")
+        reason = output.get("reason")
+        if verdict == "error":
+            return _cell("error", "judge", "judge", reason)
+        if verdict not in ("accept", "reject"):
+            return _cell("unsupported", "judge", "judge", reason)
+        if expected == "not_comparable":
+            return _cell("differs", "judge", "judge", reason)
+        status = "pass" if verdict == expected else "fail"
+        return _cell(status, "judge", "judge", reason)
+
+    def _eval_sign_task(self, step: Step, provider_id: str, row_id: str) -> dict[str, Any]:
+        entry = self.registry.get(provider_id)
+        operation = _sign_operation(entry) or operation_for(Role.SIGN)
+        client = self.pool.get(provider_id)
+        if isinstance(client, Result):
+            status = "unsupported" if client.status == "unsupported" else "error"
+            return _cell(status, "sign", operation, _error_text(client))
+        timeout = _timeout(self.registry, provider_id)
+        try:
+            mnemonic = step_wallet(step, self.wallets)
+        except VectorError:
+            # The vector names no key a wallet holds (often its point): hold the first wallet,
+            # which also owns the vectors' silent payment keys.
+            mnemonic = self.wallets[0]["mnemonic"]
+        reset = client.call("reset", {"mnemonic": mnemonic, "network": "regtest"}, timeout=timeout)
+        if not reset.ok:
+            return _cell("error", "sign", operation, "reset " + _error_text(reset))
+        raw = base64.b64decode(step.vector["psbt"])
+        result = client.call(operation, {"psbt": step.vector["psbt"], "commitment": commitment(raw)},
+                             timeout=timeout)
+        must_sign = step.task == "sign"
+        if result.status == "unsupported":
+            return _cell("unsupported", "sign", operation, _error_text(result))
+        if result.status == "rejected":
+            if must_sign:
+                return _cell("differs", "sign", operation, "refused a valid vector: " + _error_text(result))
+            return _cell("pass", "sign", operation, "refused: " + _error_text(result))
+        if not result.ok:
+            return _cell("error", "sign", operation, _error_text(result))
+        output = dict(result.output or {})
+        try:
+            signed = _signature_count(parse_psbt(base64.b64decode(output["psbt"]))) > _signature_count(parse_psbt(raw))
+        except Exception as exc:  # noqa: BLE001 - an unparseable result is a failure
+            return _cell("fail", "sign", operation, f"output does not parse: {exc}")
+        votes = collect_votes(self.pool, self.eval_judges, {"psbt": output["psbt"], "stage": "sign"})
+        artifact = self._write(row_id, "sign", provider_id, output["psbt"], "psbt")
+        if not must_sign:
+            if signed:
+                return _cell("fail", "sign", operation, "signed a vector it must refuse",
+                             artifact=artifact, votes=votes)
+            return _cell("differs", "sign", operation, "returned the PSBT without refusing or signing",
+                         artifact=artifact, votes=votes)
+        reference = next((v for v in votes if v["judge"] == REFERENCE), None)
+        if reference is not None and reference["verdict"] == "reject":
+            return _cell("fail", "sign", operation, f"{REFERENCE} rejects the output: {reference['reason']}",
+                         artifact=artifact, votes=votes)
+        return _cell("pass", "sign", operation, None if signed else "added no signature",
+                     artifact=artifact, votes=votes)
+
+    def _eval_workflow_step(self, step: Step, provider_id: str, row_id: str) -> dict[str, Any]:
+        role = step.role
+        assert role is not None
+        op = operation_for(role)
+        manifest = self.registry.get(provider_id).manifest
+        if role not in manifest.roles:
+            return _cell("unsupported", role.value, op, f"does not claim {role.value}")
+        client = self.pool.get(provider_id)
+        if isinstance(client, Result):
+            status = "unsupported" if client.status == "unsupported" else "error"
+            return _cell(status, role.value, op, _error_text(client))
+        timeout = _timeout(self.registry, provider_id)
+        expected = step.vector["expected"]
+        try:
+            if role is Role.CREATE:
+                payload = {"manifest": manifest_from_psbt(base64.b64decode(expected["psbt"]))}
+            elif role in (Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN):
+                needed_roles, needed_features = step_needs(step)
+                missing = [r.value for r in needed_roles if r not in manifest.roles]
+                features = client.capabilities.get("features", [])
+                missing += [f for f in needed_features if f not in features]
+                if missing:
+                    return _cell("unsupported", role.value, op, f"needs {', '.join(missing)}")
+                reset = client.call("reset", {"mnemonic": step_wallet(step, self.wallets),
+                                              "network": "regtest"}, timeout=timeout)
+                if not reset.ok:
+                    return _cell("error", role.value, op, "reset " + _error_text(reset))
+                payload = {"psbt": step.vector["psbt"],
+                           "commitment": commitment(base64.b64decode(step.vector["psbt"]))}
+            else:
+                payload = {"psbt": step.vector["psbt"]}
+        except VectorError as exc:
+            return _cell("unsupported", role.value, op, str(exc))
+
+        result = client.call(op, payload, timeout=timeout)
+        if result.status == "unsupported":
+            return _cell("unsupported", role.value, op, _error_text(result))
+        if result.status == "rejected":
+            return _cell("fail", role.value, op, _error_text(result))
+        if not result.ok:
+            return _cell("error", role.value, op, _error_text(result))
+        output = dict(result.output or {})
+        if role is Role.EXTRACT:
+            return self._eval_extracted(step, provider_id, row_id, output)
+        return self._eval_psbt_output(step, provider_id, row_id, output)
+
+    def _eval_extracted(self, step: Step, provider_id: str, row_id: str, output: dict) -> dict[str, Any]:
+        op = operation_for(Role.EXTRACT)
+        tx, want = output.get("tx", ""), step.vector["expected"]["tx"]
+        artifact = self._write(row_id, "extract", provider_id, tx, "tx") if tx else None
+        if tx == want:
+            return _cell("pass", "extract", op, artifact=artifact)
+        try:
+            same_txid = txid(tx) == txid(want)
+        except Exception:  # noqa: BLE001 - an unparseable transaction is a failure
+            same_txid = False
+        if same_txid:
+            return _cell("differs", "extract", op, "same txid, different witness", artifact=artifact)
+        return _cell("fail", "extract", op, "extracted transaction differs from expected tx", artifact=artifact)
+
+    def _eval_psbt_output(self, step: Step, provider_id: str, row_id: str, output: dict) -> dict[str, Any]:
+        role = step.role
+        assert role is not None
+        op = operation_for(role)
+        try:
+            differences = [str(d) for d in compare(
+                base64.b64decode(step.vector["expected"]["psbt"]), base64.b64decode(output["psbt"]))]
+        except Exception as exc:  # noqa: BLE001 - an unparseable result is a failure
+            return _cell("fail", role.value, op, f"output does not parse: {exc}")
+        votes = collect_votes(self.pool, self.eval_judges, {"psbt": output["psbt"], "stage": role.value})
+        artifact = self._write(row_id, role.value, provider_id, output["psbt"], "psbt")
+        reference = next((v for v in votes if v["judge"] == REFERENCE), None)
+        verdict = reference["verdict"] if reference is not None else None
+        if verdict == "reject":
+            return _cell("fail", role.value, op, f"{REFERENCE} rejects the output: {reference['reason']}",
+                         differences=differences, artifact=artifact, votes=votes)
+        if not differences:
+            return _cell("pass", role.value, op, artifact=artifact, votes=votes)
+        if verdict == "accept":
+            return _cell("differs", role.value, op,
+                         f"{len(differences)} field difference(s), {REFERENCE} accepts",
+                         differences=differences, artifact=artifact, votes=votes)
+        return _cell("fail", role.value, op,
+                     f"{len(differences)} field difference(s) and no reference verdict",
+                     differences=differences, artifact=artifact, votes=votes)
+
+    def _write(self, row_id: str, role: str, provider_id: str, value: str, suffix: str) -> str | None:
+        if self.artifacts is None:
+            return None
+        safe_row = row_id.replace(":", "-")
+        path = self.artifacts / safe_row / f"{role}-{provider_id}.{suffix}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n")
+        return str(path)
+
+
+# Summary, findings matching, and project metadata
+
+
+def _build_rows(
+    vectors: Mapping[str, Any],
+    *,
+    sections: set[str],
+    tasks: set[str] | None,
+    include_workflows: bool,
+) -> list[_RowSpec]:
+    rows: list[_RowSpec] = []
+    for section in ("valid", "invalid"):
+        if section not in sections:
+            continue
+        for index, vector in enumerate(vectors.get(section, [])):
+            if tasks is not None and vector.get("task") not in tasks:
+                continue
+            rows.append(_RowSpec(
+                id=f"{section}:{index}",
+                key=f"{section}:{vector['description']}",
+                section=section,
+                index=index,
+                vector=vector,
+            ))
+    if "workflow" in sections and include_workflows and "workflows" in vectors:
+        steps = workflow_steps(vectors)
+        for index, step in enumerate(steps):
+            if tasks is not None and step.task not in tasks:
+                continue
+            covered_by = None
+            if step.role is None:
+                covered_by = next((s.id for s in steps[index + 1:] if s.workflow == step.workflow), None)
+            rows.append(_RowSpec(
+                id=f"workflow:{index}",
+                key=f"workflow:{step.vector['description']}",
+                section="workflow",
+                index=index,
+                vector=step.vector,
+                step=step,
+                covered_by=covered_by,
+            ))
+    return rows
+
+
+def _match_cell_rule(
+    row: Mapping[str, Any],
+    project_id: str,
+    cell: Mapping[str, Any],
+    rules: Sequence[findings_module.Rule],
+) -> str | None:
+    if not rules or cell["status"] not in ("fail", "error"):
+        return None
+    reason = cell.get("reason") or ""
+    role = cell["role"]
+    candidates: list[Finding] = []
+    if cell["status"] == "error":
+        candidates.append(Finding("provider-error", project_id, role, 1, reason, row["id"]))
+    elif role == "judge":
+        verb = "rejects" if row.get("expected") == "accept" else "accepts"
+        formatted = f"{row['id']}: {project_id} {verb} ({reason})"
+        candidates.append(Finding("judge-split", project_id, "judge", 1, formatted, row["id"]))
+        if row.get("task") == "finalize":
+            candidates.append(Finding("judge-split", project_id, "finalize", 1, formatted, row["id"]))
+    else:
+        candidates.append(Finding("provider-error", project_id, role, 1, reason, row["id"]))
+        candidates.append(Finding("invariant-violation", project_id, role, 1, reason, row["id"]))
+    for finding in candidates:
+        for rule in rules:
+            if rule.matches(finding):
+                return rule.id
+    return None
+
+
+def _build_summary(rows: Sequence[Mapping[str, Any]], projects: Sequence[str]) -> dict[str, Any]:
+    by_section = {section: 0 for section in SECTIONS}
+    by_project: dict[str, dict[str, int]] = {
+        pid: dict.fromkeys(CELL_STATUSES, 0) for pid in projects
+    }
+    by_project_role: dict[str, dict[str, dict[str, int]]] = {}
+    unmatched = 0
+    for row in rows:
+        section = row["section"]
+        if section in by_section:
+            by_section[section] += 1
+        for cell_key, cell in row["cells"].items():
+            pid = cell_project(cell_key)
+            role = cell["role"]
+            status = cell["status"]
+            by_project.setdefault(pid, dict.fromkeys(CELL_STATUSES, 0))[status] += 1
+            by_project_role.setdefault(pid, {}).setdefault(role, dict.fromkeys(CELL_STATUSES, 0))[status] += 1
+            if status in ("fail", "error") and cell.get("finding_rule") is None:
+                unmatched += 1
+    return {
+        "total_vectors": len(rows),
+        "by_section": by_section,
+        "by_project": by_project,
+        "by_project_role": by_project_role,
+        "unmatched_findings": unmatched,
+    }
+
+
+def _project_metadata(
+    registry: Registry,
+    pool: Pool,
+    project_ids: Sequence[str],
+) -> dict[str, dict[str, Any]]:
+    projects: dict[str, dict[str, Any]] = {}
+    for pid in project_ids:
+        entry = registry.get(pid)
+        client = pool.clients.get(pid)
+        raw_impl = dict(client.implementation or {}) if client else None
+        impl = None
+        if raw_impl is not None:
+            impl = {
+                "name": raw_impl.get("name"),
+                "version": raw_impl.get("version"),
+                "source_revision": raw_impl.get("sourceRevision") or raw_impl.get("source_revision"),
+                "artifact_digest": raw_impl.get("artifactDigest") or raw_impl.get("artifact_digest"),
+            }
+        src = source_of(registry, entry, raw_impl)
+        checkout_block = None
+        if entry.manifest.checkout is not None:
+            checkout_block = {
+                "name": entry.manifest.checkout,
+                "path": src["path"],
+                "head_revision": src["revision"],
+                "jj_working_copy": src["jj_working_copy"],
+                "dirty": src["dirty"],
+                "stale": src["stale"],
+            }
+        projects[pid] = {
+            "id": pid,
+            "name": entry.manifest.name,
+            "kind": entry.manifest.kind,
+            "installed": entry.installed,
+            "roles": [r.value for r in entry.manifest.roles],
+            "features": list(entry.manifest.features),
+            "implementation": impl,
+            "checkout": checkout_block,
+        }
+    return projects
+
+
+def role_verdicts(report: Mapping[str, Any], entry: ProviderEntry) -> dict[str, str]:
+    """For each role the manifest claims: ``holds``, ``fails`` or ``untested``."""
+
+    verdicts: dict[str, str] = {}
+    provider = entry.manifest.id
+    by_role = report.get("summary", {}).get("by_project_role", {}).get(provider, {})
+    for role in entry.manifest.roles:
+        counts = by_role.get(role.value)
+        if counts is None or not (counts["pass"] + counts["differs"] + counts["fail"] + counts["error"]):
             verdicts[role.value] = "untested"
         else:
-            verdicts[role.value] = "fails" if counts["fail"] else "holds"
+            verdicts[role.value] = "fails" if (counts["fail"] or counts["error"]) else "holds"
     return verdicts
-
-
-def _checkouts(registry: Registry, providers: Iterable[str]) -> dict:
-    states = {}
-    names = {registry.get(p).manifest.checkout for p in providers} - {None}
-    for name in sorted(names):
-        checkout = registry.config.checkouts.get(name)
-        if checkout is None:
-            continue
-        try:
-            state = inspect_checkout(checkout, allow_dirty=True)
-        except InteropError as exc:
-            states[name] = {"revision": None, "dirty": None, "error": str(exc)}
-        else:
-            states[name] = {"revision": state.revision, "dirty": state.dirty}
-    return states
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def run(registry: Registry, vectors_path: Path, *, subjects: Sequence[str] | None = None,
-        judges: Sequence[str] | None = None, judges_only: bool = False,
-        rules: Sequence[findings_module.Rule] = (), artifacts_dir: Path | None = None,
-        run_id: str | None = None) -> dict:
-    """Run the vector tier and return the ``sp-interop.report/1`` report.
+def _normalize_roles(roles: Sequence[Role | str] | None, *, judges_only: bool = False) -> set[Role]:
+    if judges_only:
+        return {Role.JUDGE}
+    if roles is None:
+        return set(VECTOR_ROLES)
+    parsed: set[Role] = set()
+    for item in roles:
+        if isinstance(item, Role):
+            parsed.add(item)
+        else:
+            try:
+                parsed.add(Role(item))
+            except ValueError as exc:
+                raise VectorError(f"unknown role {item!r}") from exc
+    return parsed
 
-    ``subjects`` restricts the role tier (default: every installed provider with a
-    workflow role); ``judges`` restricts who votes (default: every installed judge).
+
+def _normalize_sections(sections: Sequence[str] | None) -> set[str]:
+    if sections is None:
+        return set(SECTIONS)
+    normalized: set[str] = set()
+    for item in sections:
+        key = "workflow" if item == "workflows" else item
+        if key not in SECTIONS:
+            raise VectorError(f"unknown section {item!r}; expected one of {', '.join(SECTIONS)}")
+        normalized.add(key)
+    return normalized
+
+
+def run(
+    registry: Registry,
+    vectors_path: Path,
+    *,
+    providers: Sequence[str] | None = None,
+    roles: Sequence[Role | str] | None = None,
+    sections: Sequence[str] | None = None,
+    tasks: Sequence[str] | None = None,
+    subjects: Sequence[str] | None = None,
+    judges: Sequence[str] | None = None,
+    judges_only: bool = False,
+    rules: Sequence[findings_module.Rule] = (),
+    artifacts_dir: Path | None = None,
+    run_id: str | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Run the unified task-driven vector dispatcher and return ``sp-interop.vector-matrix/1``.
+
+    ``providers`` selects which projects to evaluate (default: every installed provider
+    with a vector-applicable role). ``roles`` restricts which roles run (default: all).
+    Legacy keyword arguments ``subjects``, ``judges``, and ``judges_only`` remain accepted
+    for callers such as ``provider-check``.
     """
 
     vectors = load_vectors(vectors_path)
     started = _now()
-    run_id = run_id or "vectors-" + started.replace("-", "").replace(":", "")
-    judges = list(judges) if judges is not None else judges_of(registry)
-    subjects = [] if judges_only else (list(subjects) if subjects is not None else role_subjects(registry))
+    run_id = run_id or ("vectors-" + started.replace("-", "").replace(":", "") + "-" + secrets.token_hex(3))
+    active_roles = _normalize_roles(roles, judges_only=judges_only)
+    active_sections = _normalize_sections(sections)
+    active_tasks = set(tasks) if tasks is not None else None
+
+    judge_projects: list[str] | None = None
+    workflow_projects: list[str] | None = None
+    if providers is not None:
+        for pid in providers:
+            registry.get(pid)
+        selected = vector_subjects(registry, only=providers, roles=active_roles)
+        eval_judges = None
+    elif subjects is not None or judges is not None:
+        judge_projects = list(judges) if judges is not None else judges_of(registry)
+        workflow_projects = [] if judges_only else (
+            list(subjects) if subjects is not None else role_subjects(registry)
+        )
+        selected = list(dict.fromkeys([*judge_projects, *workflow_projects]))
+        eval_judges = judge_projects
+    else:
+        selected = vector_subjects(registry, roles=active_roles)
+        eval_judges = None
+
+    has_wallets = "wallets" in vectors
+    effective_workflow = workflow_projects if workflow_projects is not None else selected
+    has_workflow_subjects = any(
+        set(registry.get(pid).manifest.roles) & set(WORKFLOW_ROLES) for pid in effective_workflow
+    )
+    want_workflow_roles = bool(active_roles & set(WORKFLOW_ROLES))
+    if not has_wallets and has_workflow_subjects and want_workflow_roles:
+        print("warning: vectors have no wallets, so the task and role tiers were skipped", file=sys.stderr)
+
+    include_workflows = (
+        has_wallets
+        and want_workflow_roles
+        and (has_workflow_subjects or (sections is not None and "workflow" in active_sections))
+    )
+    row_specs = _build_rows(
+        vectors,
+        sections=active_sections,
+        tasks=active_tasks,
+        include_workflows=include_workflows,
+    )
+
+    if progress is not None:
+        progress({
+            "event": "run_start",
+            "ts": _now(),
+            "workflow": "vectors",
+            "run_id": run_id,
+            "total": len(row_specs),
+        })
+
     artifacts = artifacts_dir / run_id if artifacts_dir is not None else None
     if artifacts is not None:
         artifacts.mkdir(parents=True, exist_ok=True)
+
     pool = Pool(registry, artifacts)
-    pairs: list[tuple[dict, list[Finding]]] = []
+    rows: list[dict[str, Any]] = []
     try:
-        for kind in ("valid", "invalid"):
-            for index, vector in enumerate(vectors[kind]):
-                pairs.append(judge_case(kind, index, vector, pool, judges))
-        if subjects and "wallets" not in vectors:
-            print("warning: vectors have no wallets, so the task and role tiers were skipped", file=sys.stderr)
-        elif subjects:
-            runner = RoleRunner(pool, registry, subjects, judges, vectors["wallets"], artifacts)
-            pairs += runner.run_tasks(task_steps(vectors))
-            if "workflows" in vectors:
-                pairs += runner.run(workflow_steps(vectors))
-        providers = {}
-        for provider_id, entry in registry.providers.items():
-            client = pool.clients.get(provider_id)
-            providers[provider_id] = {
-                "installed": entry.installed, "kit": entry.manifest.kit,
-                "implementation": dict(client.implementation or {}) if client else None,
-                "capabilities": dict(client.capabilities or {}) if client else None,
-            }
+        dispatcher = VectorDispatcher(
+            pool,
+            registry,
+            selected,
+            roles=active_roles,
+            judge_projects=judge_projects,
+            workflow_projects=workflow_projects,
+            eval_judges=eval_judges,
+            wallets=vectors.get("wallets", ()),
+            artifacts=artifacts,
+            progress=progress,
+        )
+        for row_spec in row_specs:
+            row = dispatcher.evaluate_row(row_spec)
+            for cell_key, cell in row["cells"].items():
+                pid = cell_project(cell_key)
+                cell["finding_rule"] = _match_cell_rule(row, pid, cell, rules)
+            rows.append(row)
+        projects_meta = _project_metadata(registry, pool, selected)
     finally:
         pool.close()
-    matches = findings_module.match([f for _, found in pairs for f in found], rules)
-    by_case: dict[str, list[dict]] = {}
-    for item in matches:
-        finding = item.finding
-        by_case.setdefault(finding.case_id, []).append({
-            "class": finding.cls, "provider": finding.provider, "role": finding.role,
-            "hop": finding.hop, "reason": finding.reason,
-            "rule": item.rule.id if item.rule is not None else None,
-        })
-    cases = []
-    for case, _ in pairs:
-        case["findings"] = by_case.get(case["id"], [])
-        case["status"] = "finding" if case["findings"] else "clean"
-        cases.append(case)
-    full_run = not judges_only and subjects == role_subjects(registry) and judges == judges_of(registry)
-    gaps = [{"provider": entry.manifest.id, "reason": entry.reason,
-             "roles": [role.value for role in entry.manifest.roles]}
-            for entry in registry.providers.values() if not entry.installed]
-    report = build_report(
-        run_id=run_id, mode="vectors", started=started, finished=_now(), backend="none",
-        profile=None, checkouts=_checkouts(registry, [*subjects, *judges]), providers=providers,
-        cases=cases, gaps=gaps,
-        exit_code=findings_module.exit_code(matches, rules, full_run=full_run), rules=rules,
-    )
-    report["vectors"] = summary_block(vectors_path, vectors, cases, subjects, judges)
+
+    summary = _build_summary(rows, selected)
+    gaps = [
+        {"provider": entry.manifest.id, "reason": entry.reason,
+         "roles": [role.value for role in entry.manifest.roles]}
+        for entry in registry.providers.values() if not entry.installed
+    ]
+    exit_code = 1 if summary["unmatched_findings"] > 0 else 0
+    report: dict[str, Any] = {
+        "schema": VECTOR_MATRIX_SCHEMA,
+        "run_id": run_id,
+        "started": started,
+        "finished": _now(),
+        "source": {
+            "kind": "file",
+            "path": str(vectors_path),
+            "target": None,
+            "checkout": None,
+            "commit": None,
+            "version": vectors.get("version"),
+            "warnings": [],
+        },
+        "spec": None,
+        "projects": projects_meta,
+        "vectors": rows,
+        "summary": summary,
+        "comparison": None,
+        "coverage_gaps": gaps,
+        "exit_code": exit_code,
+    }
+    validate_vector_matrix(report)
     return report

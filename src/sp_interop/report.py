@@ -15,6 +15,12 @@ from .findings import Rule
 from .hops import HARNESS
 
 SCHEMA = "sp-interop.report/1"
+VECTOR_MATRIX_SCHEMA = "sp-interop.vector-matrix/1"
+CELL_STATUSES = ("pass", "fail", "differs", "unsupported", "error")
+VECTOR_MATRIX_TOP_LEVEL = (
+    "schema", "run_id", "started", "finished", "source", "spec", "projects",
+    "vectors", "summary", "comparison", "coverage_gaps", "exit_code",
+)
 MODE_LABELS = {
     "case": "Single case", "gate": "Project gate (pairwise)", "vectors": "BIP-375 vectors",
     "fuzz": "Random fuzz", "replay": "Replay",
@@ -258,6 +264,31 @@ def write_report(directory: Path, report: Mapping[str, Any]) -> tuple[Path, Path
     json_path.write_text(json.dumps(report, indent=2) + "\n")
     html_path.write_text(render_html(report))
     return json_path, html_path
+
+
+def validate_vector_matrix(report: Mapping[str, Any]) -> None:
+    if report.get("schema") != VECTOR_MATRIX_SCHEMA:
+        raise ConfigurationError(f"vector matrix schema must be {VECTOR_MATRIX_SCHEMA}")
+    for name in VECTOR_MATRIX_TOP_LEVEL:
+        if name not in report:
+            raise ConfigurationError(f"vector matrix report is missing {name}")
+    for vector in report["vectors"]:
+        for field in ("id", "key", "section", "description", "cells"):
+            if field not in vector:
+                raise ConfigurationError(f"vector row {vector.get('id')} is missing {field}")
+        for cell_key, cell in vector["cells"].items():
+            if cell.get("status") not in CELL_STATUSES:
+                raise ConfigurationError(
+                    f"vector {vector['id']} cell {cell_key}: status must be one of {CELL_STATUSES}"
+                )
+
+
+def write_vector_matrix(directory: Path, report: Mapping[str, Any]) -> Path:
+    validate_vector_matrix(report)
+    directory.mkdir(parents=True, exist_ok=True)
+    json_path = directory / "report.json"
+    json_path.write_text(json.dumps(report, indent=2) + "\n")
+    return json_path
 
 
 _STYLE = """
