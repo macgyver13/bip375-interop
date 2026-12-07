@@ -76,17 +76,12 @@ Use each repo's own tool:
 
 | Repo | Tool |
 |---|---|
-| bip375-interop, Jade, bitsaga-seedsigner | GitButler (`but`); reported revision is workspace-parent tips, comma-separated when several stacks are applied, never the synthetic workspace commit |
 | silent-pay, bip375-test-generator, coldcard-firmware, spdk | jj (read the tip with `jj log -r @`, not git HEAD) |
-| seedsigner, caravan, embit | git |
+| Jade, bitsaga-seedsigner, bip375-interop, seedsigner, caravan, embit | git |
 
-Changes to this repo go through GitButler: one branch per coherent change group, stacked on
-top of the existing stack (`but branch list` shows the real stacking; `but status` draws
-the branches as siblings). Commit with `but diff` then `but commit -b <branch> -m "..."
-<id> ...`. Amend fixes into the unpublished commit they belong to. Keep messages short,
-with no co-author trailers and no em or en dashes. Do not push or open a PR unless asked.
-If a commit is refused for depending on another branch, stack the new branch above the top
-of the stack.
+Changes to this repo are committed with git. Amend fixes into the unpublished commit they
+belong to. Keep messages short, with no co-author trailers and no em or en dashes. Do not
+push or open a PR unless asked.
 
 ## Known gaps
 

@@ -6,6 +6,8 @@ __pycache__/
 *.py[cod]
 /interop.yaml
 /spdk-cli/target/
+/spdk-coordinator/target/
+/tx-verify/target/
 /gui/target/
 /sparrow-coordinator/build/
 /sparrow-coordinator/.gradle/
@@ -13,3 +15,4 @@ __pycache__/
 /.checkouts/
 interop.fetched.yaml
 /cargo-dev-patch.toml
+/uv.lock
