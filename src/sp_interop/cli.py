@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import secrets
@@ -205,7 +206,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_interop_promote_args(interop_commands.add_parser("promote", help="write a report's case to cases/pinned/"))
     _add_interop_fuzz_args(interop_commands.add_parser("fuzz", help="seeded random multi-party cases"))
     i_export = interop_commands.add_parser(
-        "export-finding", help="export a failing case as a vector or test stub (Phase 5)")
+        "export-finding", help="export a case's finding as a candidate BIP-375 vector")
     i_export.add_argument("report", type=Path)
     i_export.add_argument("case")
     i_export.add_argument("--format", required=True, choices=("bip-vector", "silentwitness"))
@@ -809,14 +810,68 @@ def _promote(args) -> int:
     return 0
 
 
+_VECTOR_TASKS = {"contribute": "sign", "resolve": "sign", "sign": "sign",
+                  "finalize": "finalize", "extract": "extract"}
+
+
+def bip_vector_entry(report: dict, case: dict, case_dir: Path) -> dict:
+    """A candidate BIP-375 vector entry from a case's first finding that has a PSBT.
+
+    A judge finding exports the PSBT the judges voted on, as a (fail_)deserialize vector.
+    A provider error exports the PSBT the provider was given, as a vector for its role.
+    The section follows bip375-reference's vote on that PSBT; without one it is left to
+    the author ("task": null).
+    """
+
+    hops = {hop["n"]: hop for hop in case["hops"]}
+    for finding in case.get("findings") or []:
+        hop = hops.get(finding.get("hop"))
+        if hop is None:
+            continue
+        if finding["class"] == "provider-error":
+            source_hop = hops.get(hop["n"] - 1)
+            task = _VECTOR_TASKS.get(hop["role"], "deserialize")
+        else:
+            source_hop = hop
+            task = "deserialize"
+        if source_hop is None or not source_hop.get("artifact"):
+            continue
+        votes = source_hop.get("votes") or []
+        reference = next((v["verdict"] for v in votes if v["judge"] == "bip375-reference"), None)
+        if reference == "reject":
+            task = "fail_" + task
+        elif reference != "accept":
+            task = None
+        psbt = (case_dir / source_hop["artifact"]).read_bytes()
+        return {
+            "description": f"{finding['class']}: {finding['reason']}",
+            "task": task,
+            "psbt": base64.b64encode(psbt).decode(),
+            "supplementary": {"interop": {
+                "run_id": report["run_id"], "case": case["id"], "hop": hop["n"],
+                "role": hop["role"], "provider": hop["provider"], "class": finding["class"],
+                "votes": votes,
+            }},
+        }
+    raise ConfigurationError(f"case {case['id']} has no finding with a PSBT to export")
+
+
 def _export_finding(args) -> int:
     source = _load_report(args.report)
-    _report_case(source, args.case)
-    print(
-        f"sp-interop: interop export-finding --format {args.format} is planned for Phase 5",
-        file=sys.stderr,
-    )
-    return 2
+    case = _report_case(source, args.case)
+    if args.format == "silentwitness":
+        # TODO: silentwitness defines cases as Python Case objects in code and has no
+        # case file to import, so there is no stable format to emit yet.
+        print("sp-interop: interop export-finding --format silentwitness is not implemented",
+              file=sys.stderr)
+        return 2
+    entry = bip_vector_entry(source, case, args.report.parent / case["id"])
+    rendered = json.dumps(entry, indent=2) + "\n"
+    if args.out:
+        _write_text_out(args.out, rendered)
+    else:
+        print(rendered, end="")
+    return 0
 
 
 def _split_csv(values: list[str] | None) -> list[str] | None:
@@ -1076,7 +1131,9 @@ def _vectors_export(args: argparse.Namespace) -> int:
         else:
             print(rendered, end="")
         return 0
-    print(f"sp-interop: vectors export --format {args.format} is planned for Phase 5", file=sys.stderr)
+    # TODO: a vector row is already a BIP vector, and silentwitness has no case file
+    # format; decide what these formats should emit for a vector report.
+    print(f"sp-interop: vectors export --format {args.format} is not implemented", file=sys.stderr)
     return 2
 
 

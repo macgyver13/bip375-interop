@@ -254,6 +254,8 @@ def test_interop_fuzz_replay_promote_and_export_stub(tmp_path, monkeypatch, caps
         "interop", "export-finding", fuzz_summary["report"], case_id,
         "--format", "bip-vector",
     ])
-    _, err = capsys.readouterr()
-    assert code == 2
-    assert "Phase 5" in err
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    entry = json.loads(out)
+    assert set(entry) == {"description", "task", "psbt", "supplementary"}
+    assert entry["supplementary"]["interop"]["case"] == case_id

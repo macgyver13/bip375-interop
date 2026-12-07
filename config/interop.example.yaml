@@ -34,3 +34,7 @@ checkouts:
   krux:
     path: ~/src/krux
     revision: null
+  # Optional judge that names psbt-spec GEN-* rule IDs; build its release binary first.
+  # psbt-spec:
+  #   path: ~/src/psbt-spec
+  #   revision: null

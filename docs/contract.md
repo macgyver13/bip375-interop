@@ -187,8 +187,12 @@ sp-interop interop export-finding <report.json> <case_id>
 - `fuzz`: Secondary CLI capability for seeded combinatorial multi-party differential
   fuzzing with automatic shrinking to a minimal reproducer. Intentionally omitted from
   primary desktop UI chrome.
-- `export-finding`: Emits a failing case as a candidate BIP-375 test vector JSON entry or a
-  `silentwitness` test stub (Phase 5).
+- `export-finding`: Emits the case's first finding that has a PSBT as a candidate BIP-375
+  vector entry (`description`, `task`, `psbt`, `supplementary.interop` provenance). A judge
+  finding exports the judged PSBT as `deserialize`; a provider error exports the PSBT that
+  provider was given, with its role as the task. bip375-reference's vote on that PSBT adds
+  the `fail_` prefix (reject) or leaves `task` null (no vote). `--format silentwitness` is
+  not implemented: silentwitness defines cases in Python code and has no case file to import.
 
 #### Output and Exit Codes
 

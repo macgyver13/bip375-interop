@@ -586,7 +586,7 @@ class VectorDispatcher:
             "checks": vector.get("checks"),
             "workflow": None,
             "psbt_sha256": psbt_sha256(vector),
-            "rule_ids": [],
+            "rule_ids": list(dict.fromkeys(r for c in cells.values() for r in c["rule_ids"])),
             "cells": cells,
         }
 
@@ -658,10 +658,11 @@ class VectorDispatcher:
             return _cell("error", "judge", "judge", reason)
         if verdict not in ("accept", "reject"):
             return _cell("unsupported", "judge", "judge", reason)
+        rule_ids = output.get("rule_ids") or ()
         if expected == "not_comparable":
-            return _cell("differs", "judge", "judge", reason)
+            return _cell("differs", "judge", "judge", reason, rule_ids=rule_ids)
         status = "pass" if verdict == expected else "fail"
-        return _cell(status, "judge", "judge", reason)
+        return _cell(status, "judge", "judge", reason, rule_ids=rule_ids)
 
     def _eval_sign_task(self, step: Step, provider_id: str, row_id: str) -> dict[str, Any]:
         entry = self.registry.get(provider_id)

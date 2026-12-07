@@ -69,7 +69,8 @@ def collect(
         if verdict not in VERDICTS:
             votes.append(Vote(judge, "error", f"judge returned verdict {verdict!r}"))
             continue
-        votes.append(Vote(judge, verdict, str(result.output.get("reason") or "")))
+        votes.append(Vote(judge, verdict, str(result.output.get("reason") or ""),
+                          tuple(result.output.get("rule_ids") or ())))
     return votes
 
 

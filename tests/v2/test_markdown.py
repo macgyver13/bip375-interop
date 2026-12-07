@@ -245,7 +245,7 @@ def test_vectors_export_cli(tmp_path: Path, capsys):
     assert "not found" in capsys.readouterr().err
 
     assert cli.main(["vectors", "export", str(report_path), "--format", "bip-vector"]) == 2
-    assert "Phase 5" in capsys.readouterr().err
+    assert "not implemented" in capsys.readouterr().err
 
 
 def test_vectors_cli_markdown_and_compare_end_to_end(registry, tmp_path: Path, capsys):
