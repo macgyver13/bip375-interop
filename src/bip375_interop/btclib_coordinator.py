@@ -105,7 +105,7 @@ def create_psbt(manifest: dict) -> Psbt:
     # Attach sp_v0_info to Silent Payment outputs and clear temporary scriptPubKey
     for out_idx, info in sp_data:
         psbt_v2.outputs[out_idx].sp_v0_info = info
-        psbt_v2.outputs[out_idx].script_pub_key = b""
+        psbt_v2.outputs[out_idx].script_pub_key = None
 
     # Set modifiable flags
     psbt_v2.tx_modifiable = INPUTS_MODIFIABLE | OUTPUTS_MODIFIABLE

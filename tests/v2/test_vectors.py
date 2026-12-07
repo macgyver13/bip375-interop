@@ -4,12 +4,14 @@ run against the installed judges and role providers."""
 import base64
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
 from bip375_interop.test_seeds import mnemonic_for
 from sp_interop import cli, vectors
+from sp_interop.contract import Result
 from sp_interop.report import validate_report
 from sp_interop.roles import Role
 
@@ -99,7 +101,27 @@ def vector_data(vector_path):
     return vectors.load_vectors(vector_path)
 
 
-def test_workflow_steps_and_roles(vector_data):
+@pytest.fixture(scope="module")
+def workflow_data(vector_data):
+    # BIP-375 1.2.0 has no workflows; they come with a later version.
+    if "workflows" not in vector_data:
+        pytest.skip("these vectors have no workflows")
+    return vector_data
+
+
+def test_task_steps_hold_a_vector_wallet(vector_data):
+    steps = vectors.task_steps(vector_data)
+    tasks = [vector["task"] for kind in ("valid", "invalid") for vector in vector_data[kind]]
+    assert len(steps) == tasks.count("sign") + tasks.count("fail_sign")
+    assert {step.task for step in steps} <= {"sign", "fail_sign"}
+    # Taproot inputs name their wallet through PSBT_IN_TAP_BIP32_DERIVATION.
+    (taproot,) = [step for step in steps
+                  if step.vector["description"] == "in progress: two P2TR inputs, neither is signed"]
+    assert vectors.step_wallet(taproot, vector_data["wallets"])
+
+
+def test_workflow_steps_and_roles(workflow_data):
+    vector_data = workflow_data
     steps = vectors.workflow_steps(vector_data)
     roles = [step.role for step in steps]
     single = [None, Role.CREATE, Role.RESOLVE, Role.FINALIZE, Role.EXTRACT]
@@ -116,7 +138,8 @@ def test_workflow_steps_and_roles(vector_data):
     assert vectors.step_needs(by_id["workflow3-step5"]) == ((), ("co-owner",))
 
 
-def test_manifest_from_the_updater_psbt(vector_data):
+def test_manifest_from_the_updater_psbt(workflow_data):
+    vector_data = workflow_data
     updater = vector_data["workflows"][1]
     manifest = vectors.manifest_from_psbt(base64.b64decode(updater["expected"]["psbt"]))
     creator = vector_data["workflows"][0]["supplementary"]
@@ -142,18 +165,19 @@ def _installed(registry, provider_id):
         pytest.skip(f"{provider_id} not installed: {entry.reason}")
 
 
-def test_judge_tier_over_installed_judges(registry, vector_path):
+def test_judge_tier_over_installed_judges(registry, vector_path, vector_data):
     _installed(registry, vectors.REFERENCE)
     report = vectors.run(registry, vector_path, judges_only=True)
     validate_report(report)
     assert report["mode"] == "vectors"
-    assert len(report["cases"]) == 67
+    total = len(vector_data["valid"]) + len(vector_data["invalid"])
+    assert len(report["cases"]) == total
     judges = report["vectors"]["judges"]
-    assert judges[vectors.REFERENCE] == {"agree": 67, "disagree": 0, "n/a": 0,
+    assert judges[vectors.REFERENCE] == {"agree": total, "disagree": 0, "n/a": 0,
                                          "not comparable": 0, "error": 0}
     for judge, counts in judges.items():
         assert counts["error"] == 0, judge
-        assert sum(counts.values()) == 67
+        assert sum(counts.values()) == total
     by_id = {case["id"]: case for case in report["cases"]}
     assert by_id["vector-valid-0"]["expected"] == "accept"
     for case in report["cases"]:
@@ -163,7 +187,7 @@ def test_judge_tier_over_installed_judges(registry, vector_path):
 
 
 @pytest.fixture(scope="module")
-def library_report(registry, vector_path):
+def library_report(registry, vector_path, workflow_data):
     for provider_id in (vectors.REFERENCE, "btclib", "spdk"):
         _installed(registry, provider_id)
     return vectors.run(registry, vector_path, subjects=["btclib", "spdk"],
@@ -215,7 +239,7 @@ def test_provider_check_on_a_judge(registry, capsys):
 
 
 @pytest.mark.device
-def test_coldcard_signer_steps(registry, vector_path):
+def test_coldcard_signer_steps(registry, vector_path, workflow_data):
     for provider_id in (vectors.REFERENCE, "coldcard"):
         _installed(registry, provider_id)
     report = vectors.run(registry, vector_path, subjects=["coldcard"], judges=[vectors.REFERENCE])
@@ -235,3 +259,57 @@ def test_workflows_without_wallets_skip_the_role_tier(registry, tmp_path, capsys
     report = vectors.run(registry, path, subjects=["btclib"], judges=[])
     assert report["cases"] == []
     assert "no wallets" in capsys.readouterr().err
+
+
+class _Signer:
+    """A signer client that answers ``reset`` and replies to the signing operation with ``reply``."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.operations = []
+
+    def call(self, operation, payload, timeout=None):
+        self.operations.append(operation)
+        return Result("ok", {}) if operation == "reset" else self.reply
+
+
+def test_task_tier_signs_through_resolve_when_resolve_signs(monkeypatch):
+    signer = _Signer(Result("rejected", error={"class": "signer-refused", "message": "no"}))
+    manifests = {"s": SimpleNamespace(roles=(Role.SIGN,), features=()),
+                 "r": SimpleNamespace(roles=(Role.RESOLVE,), features=("resolve-signs",)),
+                 "x": SimpleNamespace(roles=(Role.RESOLVE,), features=())}
+    registry = SimpleNamespace(get=lambda provider: SimpleNamespace(manifest=manifests[provider]))
+    monkeypatch.setattr(vectors, "_timeout", lambda registry, provider: 1)
+    monkeypatch.setattr(vectors, "commitment", lambda raw: "")
+    runner = vectors.RoleRunner(SimpleNamespace(get=lambda provider: signer), registry, ["s", "r", "x"], [],
+                                [{"fingerprint": "00", "mnemonic": "m"}])
+    psbt = base64.b64encode(_psbt()).decode()
+    vector = {"task": "fail_sign", "psbt": psbt, "description": "d", "supplementary": {"inputs": []}}
+    [(case, _)] = runner.run_tasks([vectors.Step("vector-invalid-0-sign", "invalid", vector, Role.SIGN, 0, 0)])
+    assert [hop["provider"] for hop in case["hops"]] == ["s", "r"]
+    assert [op for op in signer.operations if op != "reset"] == ["sp-sign", "sp-resolve"]
+
+
+def _sign_task(task, reply, monkeypatch):
+    monkeypatch.setattr(vectors, "_timeout", lambda registry, provider: 1)
+    monkeypatch.setattr(vectors, "commitment", lambda raw: "")
+    monkeypatch.setattr(vectors, "collect_votes", lambda pool, judges, payload: [])
+    psbt = base64.b64encode(_psbt()).decode()
+    vector = {"task": task, "psbt": psbt, "description": "d", "supplementary": {"inputs": []}}
+    step = vectors.Step("vector-invalid-0-sign", "invalid", vector, Role.SIGN, 0, 0)
+    pool = SimpleNamespace(get=lambda provider: _Signer(reply))
+    runner = vectors.RoleRunner(pool, None, ["s"], [], [{"fingerprint": "00", "mnemonic": "m"}])
+    return runner.sign_task(step, "s")
+
+
+def test_sign_task_verdicts(monkeypatch):
+    refused = Result("rejected", error={"class": "signer-refused", "message": "no"})
+    unsigned = Result("ok", {"psbt": base64.b64encode(_psbt()).decode()})
+    signed = Result("ok", {"psbt": base64.b64encode(_psbt(input_extra=[(b"\x02" + PUB, b"\x30")])).decode()})
+    assert _sign_task("fail_sign", refused, monkeypatch).result == "pass"
+    assert _sign_task("fail_sign", signed, monkeypatch).result == "fail"
+    assert _sign_task("fail_sign", unsigned, monkeypatch).result == "differs"
+    assert _sign_task("sign", refused, monkeypatch).result == "differs"
+    assert _sign_task("sign", signed, monkeypatch).result == "pass"
+    crashed = _sign_task("sign", Result("crashed", error={"class": "x", "message": "y"}), monkeypatch)
+    assert (crashed.result, crashed.status) == ("fail", "crashed")

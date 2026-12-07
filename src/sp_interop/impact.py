@@ -111,7 +111,7 @@ def _statuses(report: Mapping[str, Any]) -> dict[tuple[str, str], dict[str, tupl
 
     statuses = {}
     for case in report["cases"]:
-        if case["kind"] == "workflow":
+        if case["kind"] in ("workflow", "task"):
             subjects = {f"{hop['provider']}:{hop['role']}": (hop["result"], hop.get("reason") or "")
                         for hop in case["hops"]}
         else:

@@ -9,7 +9,10 @@ _VECTORS = Path("/Users/macgyver/src/bips/bip-0375/bip375_test_vectors.json")
 
 
 def _workflow_steps():
+    import pytest
     data = json.loads(_VECTORS.read_text())
+    if "workflows" not in data:
+        pytest.skip("these vectors have no workflows")  # BIP-375 1.2.0
     return [base64.b64decode(step["expected"]["psbt"]) for step in data["workflows"][:5]]
 
 

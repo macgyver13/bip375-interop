@@ -11,6 +11,8 @@ engine's phase contract. BIP-376 spend is untested, so it is not claimed.
 
 from __future__ import annotations
 
+from embit.base import EmbitError
+
 from bip375_interop.signer_worker import SeedSignerWorker, WorkerRequestError
 from bip375_interop.test_seeds import TEST_MNEMONICS
 
@@ -56,6 +58,9 @@ class SeedSignerProvider:
                 {"suite": "bip375", "psbt": encode_psbt(raw), "mnemonic": self.mnemonic})
         except WorkerRequestError as exc:
             raise ProviderRejected(exc.code.replace("_", "-"), str(exc)) from None
+        except EmbitError as exc:
+            # SeedSigner refuses a PSBT by raising embit's SPValidationError.
+            raise ProviderRejected("signer-refused", f"{type(exc).__name__}: {exc}") from None
         return {"psbt": result["psbt"]}
 
 

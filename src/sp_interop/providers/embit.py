@@ -83,7 +83,10 @@ def _scan_key_failure(psbt, eligible, pubkeys, outpoints, scan_sec, spend_keys, 
     if unkeyed and (global_share is not None or scripted or any(shares.values())):
         return f"eligible input {unkeyed[0]} has no public key to verify its share against"
 
-    a_sum = _sum_points([pubkeys[i] for i in eligible])
+    try:
+        a_sum = _sum_points([pubkeys[i] for i in eligible])
+    except ValueError:  # secp256k1 cannot combine to the point at infinity
+        return "the eligible input keys sum to the point at infinity"
     if global_share is not None:
         proof = psbt.sp_dleq_proofs.get(scan_sec)
         if proof is None:
@@ -118,6 +121,13 @@ def _scan_key_failure(psbt, eligible, pubkeys, outpoints, scan_sec, spend_keys, 
 
 
 def _sp_failure(psbt) -> str | None:
+    for index, inp in enumerate(psbt.inputs):
+        for key in inp.unknown:
+            if key[0] in (PSBT_IN_SP_ECDH_SHARE, PSBT_IN_SP_DLEQ):
+                try:
+                    ec_pubkey_parse(key[1:])
+                except ValueError:
+                    return f"input {index} keys a share or proof by a scan key that is not a valid point"
     scan_spend_groups, output_indices = group_sp_outputs_by_scan_key(psbt.outputs)
     if not scan_spend_groups:
         return None
@@ -134,7 +144,14 @@ def _sp_failure(psbt) -> str | None:
 
 
 def _signature_failure(psbt) -> str | None:
+    unscripted = next((i for i, out in enumerate(psbt.outputs) if out.script_pubkey is None), None)
     for index, inp in enumerate(psbt.inputs):
+        # The sighash commits to every output script, so a signature cannot exist yet.
+        if unscripted is not None and (inp.partial_sigs or inp.taproot_key_sig is not None):
+            return f"input {index} is signed before output {unscripted} has a script"
+        allowed = (SIGHASH_ALL, SIGHASH_DEFAULT) if inp.is_taproot else (SIGHASH_ALL,)
+        if psbt.has_sp_outputs and inp.sighash_type is not None and inp.sighash_type not in allowed:
+            return f"input {index} sighash type {inp.sighash_type} is not allowed with silent payments"
         for pub, raw in inp.partial_sigs.items():
             try:
                 sig = ec.Signature.parse(raw[:-1])

@@ -172,7 +172,7 @@ pub struct Checkout {
 #[serde(default)]
 pub struct Case {
     pub id: String,
-    /// "valid", "invalid" or "workflow" on vectors reports; empty elsewhere.
+    /// "valid", "invalid", "task" or "workflow" on vectors reports; empty elsewhere.
     pub kind: String,
     /// The vector's description on vectors reports; empty elsewhere.
     pub description: String,

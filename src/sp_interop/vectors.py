@@ -1,10 +1,12 @@
 """Tier 0: the BIP-375 test vectors against every installed provider.
 
-Two parts. In the judge tier every judge votes on every ``valid`` and ``invalid``
-vector. In the role tier each ``workflows`` step is replayed against every
-provider that claims the step's role, and the result is compared semantically
-with the step's expected PSBT (or transaction). Both produce ordinary report
-cases, so the GUI and the findings rules read them like any other run.
+Three parts. In the judge tier every judge votes on every ``valid`` and ``invalid``
+vector. In the task tier every ``sign`` and ``fail_sign`` vector goes to every
+provider that claims ``sign``, or whose ``resolve`` also signs, holding the vector wallet: it must refuse the second,
+and should sign the first or say why it will not. In the role tier each ``workflows`` step is replayed against
+every provider that claims the step's role, and the result is compared semantically
+with the step's expected PSBT (or transaction). All produce ordinary report cases,
+so the GUI and the findings rules read them like any other run.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ DEVICE_TIMEOUT = 300
 # PSBT key types this module reads, by map.
 _GLOBAL_SHARE, _GLOBAL_DLEQ = 0x07, 0x08
 _IN_WITNESS_UTXO, _IN_PARTIAL_SIG, _IN_SIGHASH, _IN_BIP32 = 0x01, 0x02, 0x03, 0x06
-_IN_TXID, _IN_VOUT, _IN_SEQUENCE = 0x0E, 0x0F, 0x10
+_IN_TXID, _IN_VOUT, _IN_SEQUENCE, _IN_TAP_BIP32 = 0x0E, 0x0F, 0x10, 0x16
 _IN_TAP_KEY_SIG, _IN_TAP_SCRIPT_SIG, _IN_SHARE, _IN_DLEQ = 0x13, 0x14, 0x1D, 0x1E
 _OUT_AMOUNT, _OUT_SCRIPT, _OUT_SP_INFO, _OUT_SP_LABEL = 0x03, 0x04, 0x09, 0x0A
 # Fields whose value depends on aux randomness (DLEQ proofs, Schnorr signatures):
@@ -272,11 +274,29 @@ def step_wallet(step: Step, wallets: Sequence[Mapping[str, str]]) -> str:
         if not held.get("private_key"):
             continue
         item = psbt.inputs[held["input_index"]]
-        owners |= {entry.value[:4].hex() for entry in item.entries if entry.key_type == _IN_BIP32}
+        owners |= {_fingerprint(entry) for entry in item.entries if entry.key_type in (_IN_BIP32, _IN_TAP_BIP32)}
     mnemonics = {by_fingerprint[fp] for fp in owners if fp in by_fingerprint}
     if len(mnemonics) != 1:
         raise VectorError(f"{step.id}: held inputs do not belong to exactly one vector wallet")
     return mnemonics.pop()
+
+
+def _fingerprint(entry) -> str:
+    """Master fingerprint of a BIP32 or taproot BIP32 derivation value."""
+
+    if entry.key_type == _IN_TAP_BIP32:
+        # Leaf hash count (a compact size, always one byte here), the hashes, then the origin.
+        start = 1 + 32 * entry.value[0]
+        return entry.value[start:start + 4].hex()
+    return entry.value[:4].hex()
+
+
+def task_steps(vectors: Mapping[str, Any]) -> list[Step]:
+    """The ``sign`` and ``fail_sign`` vectors, as signer steps."""
+
+    return [Step(f"vector-{kind}-{index}-sign", kind, vector, Role.SIGN, 0, index)
+            for kind in ("valid", "invalid") for index, vector in enumerate(vectors[kind])
+            if vector["task"] in ("sign", "fail_sign")]
 
 
 def step_needs(step: Step) -> tuple[tuple[Role, ...], tuple[str, ...]]:
@@ -467,6 +487,7 @@ class RoleRunner:
         self.judges = judges
         self.wallets = wallets
         self.artifacts = artifacts
+        self.task_operations: dict[str, str] = {}
 
     def run(self, steps: Sequence[Step]) -> list[tuple[dict, list[Finding]]]:
         results = []
@@ -482,11 +503,29 @@ class RoleRunner:
             results.append(self.step_case(step))
         return results
 
-    def step_case(self, step: Step) -> tuple[dict, list[Finding]]:
+    def run_tasks(self, steps: Sequence[Step]) -> list[tuple[dict, list[Finding]]]:
+        for provider_id in self.subjects:
+            manifest = self.registry.get(provider_id).manifest
+            if Role.SIGN in manifest.roles:
+                self.task_operations[provider_id] = operation_for(Role.SIGN)
+            elif Role.RESOLVE in manifest.roles and "resolve-signs" in manifest.features:
+                # A sole-owner signer (SeedSigner) only resolves, and its resolve also signs.
+                self.task_operations[provider_id] = operation_for(Role.RESOLVE)
+        signers = list(self.task_operations)
+        results = []
+        for step in steps:
+            case, found = self.step_case(step, signers, self.sign_task)
+            case.update(kind="task", label=f"BIP-375 {step.workflow} vector {step.step_no} ({step.task}): "
+                                            f"{_clip(step.vector['description'])}")
+            results.append((case, found))
+        return results
+
+    def step_case(self, step: Step, subjects: Sequence[str] | None = None,
+                  play=None) -> tuple[dict, list[Finding]]:
         hops: list[dict] = []
         found: list[Finding] = []
-        for provider_id in self.subjects:
-            hop = self.play(step, provider_id)
+        for provider_id in self.subjects if subjects is None else subjects:
+            hop = (play or self.play)(step, provider_id)
             n = len(hops) + 1
             entry = {"n": n, "role": step.role.value, "operation": operation_for(step.role),
                      "provider": provider_id, "status": hop.status, "result": hop.result,
@@ -552,6 +591,54 @@ class RoleRunner:
         if role is Role.EXTRACT:
             return self._extracted(step, provider_id, output)
         return self._judged(step, provider_id, output)
+
+    def sign_task(self, step: Step, provider_id: str) -> _Hop:
+        """Sign a ``sign`` or ``fail_sign`` vector holding its wallet: sign the first, refuse the second."""
+
+        client = self.pool.get(provider_id)
+        if isinstance(client, Result):
+            return _Hop(provider_id, Role.SIGN, "fail", client.status, _error_text(client))
+        timeout = _timeout(self.registry, provider_id)
+        try:
+            mnemonic = step_wallet(step, self.wallets)
+        except VectorError:
+            # The vector names no key a wallet holds (often its point): hold the first wallet,
+            # which also owns the vectors' silent payment keys.
+            mnemonic = self.wallets[0]["mnemonic"]
+        reset = client.call("reset", {"mnemonic": mnemonic, "network": "regtest"}, timeout=timeout)
+        if not reset.ok:
+            return _Hop(provider_id, Role.SIGN, "fail", reset.status, "reset " + _error_text(reset))
+        raw = base64.b64decode(step.vector["psbt"])
+        operation = self.task_operations.get(provider_id, operation_for(Role.SIGN))
+        result = client.call(operation, {"psbt": step.vector["psbt"], "commitment": commitment(raw)},
+                             timeout=timeout)
+        must_sign = step.task == "sign"
+        if result.status == "unsupported":
+            return _Hop(provider_id, Role.SIGN, "unsupported", "unsupported", _error_text(result))
+        if result.status == "rejected":
+            if must_sign:
+                # `sign` names a valid snapshot, not one every signer must sign as is: one may
+                # wait for output scripts, say. Recorded, not failed.
+                return _Hop(provider_id, Role.SIGN, "differs", "ok", "refused a valid vector: " + _error_text(result))
+            return _Hop(provider_id, Role.SIGN, "pass", "ok", "refused: " + _error_text(result))
+        if not result.ok:
+            return _Hop(provider_id, Role.SIGN, "fail", result.status, _error_text(result))
+        output = dict(result.output or {})
+        try:
+            signed = _signature_count(parse_psbt(base64.b64decode(output["psbt"]))) > _signature_count(parse_psbt(raw))
+        except Exception as exc:  # noqa: BLE001 - an unparseable result is a failure
+            return _Hop(provider_id, Role.SIGN, "fail", "ok", f"output does not parse: {exc}")
+        output["votes"] = collect_votes(self.pool, self.judges, {"psbt": output["psbt"], "stage": "sign"})
+        if not must_sign:
+            if signed:
+                return _Hop(provider_id, Role.SIGN, "fail", "ok", "signed a vector it must refuse", output=output)
+            return _Hop(provider_id, Role.SIGN, "differs", "ok",
+                        "returned the PSBT without refusing or signing", output=output)
+        reference = next((v for v in output["votes"] if v["judge"] == REFERENCE), None)
+        if reference is not None and reference["verdict"] == "reject":
+            return _Hop(provider_id, Role.SIGN, "fail", "ok",
+                        f"{REFERENCE} rejects the output: {reference['reason']}", output=output)
+        return _Hop(provider_id, Role.SIGN, "pass", "ok", None if signed else "added no signature", output=output)
 
     def _extracted(self, step: Step, provider_id: str, output: dict) -> _Hop:
         tx, want = output.get("tx", ""), step.vector["expected"]["tx"]
@@ -631,7 +718,7 @@ def summary_block(path: Path, vectors: Mapping[str, Any], cases: Sequence[Mappin
                  for judge in judges}
     for case in cases:
         for hop in case["hops"]:
-            if case["kind"] == "workflow":
+            if case["kind"] in ("workflow", "task"):
                 roles[hop["provider"]][hop["role"]][hop["result"]] += 1
             else:
                 for vote in hop["votes"]:
@@ -704,11 +791,13 @@ def run(registry: Registry, vectors_path: Path, *, subjects: Sequence[str] | Non
         for kind in ("valid", "invalid"):
             for index, vector in enumerate(vectors[kind]):
                 pairs.append(judge_case(kind, index, vector, pool, judges))
-        if subjects and "workflows" in vectors and "wallets" not in vectors:
-            print("warning: vectors have workflows but no wallets, so the role tier was skipped", file=sys.stderr)
-        elif subjects and "workflows" in vectors:
+        if subjects and "wallets" not in vectors:
+            print("warning: vectors have no wallets, so the task and role tiers were skipped", file=sys.stderr)
+        elif subjects:
             runner = RoleRunner(pool, registry, subjects, judges, vectors["wallets"], artifacts)
-            pairs += runner.run(workflow_steps(vectors))
+            pairs += runner.run_tasks(task_steps(vectors))
+            if "workflows" in vectors:
+                pairs += runner.run(workflow_steps(vectors))
         providers = {}
         for provider_id, entry in registry.providers.items():
             client = pool.clients.get(provider_id)

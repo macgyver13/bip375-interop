@@ -26,7 +26,11 @@ def _reference_judge(checkout: Path):
     try:
         from validator.validate_psbt import validate_bip375_psbt
     except ImportError:
-        validate_bip375_psbt = _sequential_checks()
+        try:
+            # Later revisions keep it in test_runner.py; their checks raise instead of returning.
+            from test_runner import validate_bip375_psbt
+        except ImportError:
+            validate_bip375_psbt = _sequential_checks()
 
     def judge_psbt(text: str) -> tuple[bool, str]:
         ok, message, failing_check = validate_bip375_psbt(text)
