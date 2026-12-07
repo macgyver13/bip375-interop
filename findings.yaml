@@ -15,7 +15,7 @@ rules:
     status: known
     title: "btclib rejects SIGHASH_DEFAULT beside a silent payment output"
     detail: "A PSBT with a silent payment output requires SIGHASH_ALL. btclib applies that rule from before BIP-375 0.1.4, so it rejects an input with sighash type 0."
-    reference: docs/runbook.md, btclib-wallet applies the SIGHASH_ALL rule from before BIP-375 0.1.4
+    reference: btclib-wallet applies the SIGHASH_ALL rule from before BIP-375 0.1.4
   - id: btclib-refuses-cosigning-with-sighash-default
     class: provider-error
     provider: btclib

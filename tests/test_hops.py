@@ -15,7 +15,7 @@ from sp_interop.prevouts import OfflineBackend
 from sp_interop.roles import Role
 
 FAKE = Path(__file__).with_name("sp_fake.py")
-SRC = Path(__file__).resolve().parents[2] / "src"
+SRC = Path(__file__).resolve().parents[1] / "src"
 ROLES = {
     "coord": ["create", "resolve"], "signer-a": ["contribute", "resolve", "sign"],
     "signer-b": ["contribute", "resolve", "sign"], "fin": ["finalize", "extract"],

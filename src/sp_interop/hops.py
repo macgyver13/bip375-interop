@@ -1,7 +1,7 @@
 """The hop engine: one case from prevouts to receivers, one provider call per hop.
 
-Every hop's output passes the harness invariants (strict additive merge, the old
-engine's phase contract, intent binding at creation) and then every judge votes on
+Every hop's output passes the harness invariants (strict additive merge, the
+round planner's phase contract, intent binding at creation) and then every judge votes on
 the resulting snapshot. A provider error or an invariant failure stops the case and
 marks the remaining hops skipped; judge votes never stop it.
 """
@@ -63,7 +63,7 @@ class Hop:
     provider: str
     stage: str | None          # judge stage of the resulting snapshot; None for extract
     participant: str | None = None
-    phase: str | None = None   # old engine phase the diff is checked against
+    phase: str | None = None   # round planner phase the diff is checked against
 
 
 
@@ -103,7 +103,7 @@ def _resolves_outputs(produced: bytes, diff: DiffSummary) -> bool:
 
 
 def resolver_last(spec: CaseSpec) -> CaseSpec:
-    """``spec`` with its resolver moved to the end of the participants: the old round
+    """``spec`` with its resolver moved to the end of the participants: the round
     planner gives resolve-sign to the last participant."""
 
     if spec.resolver == COORDINATOR:

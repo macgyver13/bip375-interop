@@ -51,7 +51,7 @@ sp-interop interop replay REPORT CASE_ID
 sp-interop interop export-finding REPORT CASE_ID --format bip-vector
 ```
 
-Every run writes `artifacts/v2/<run_id>/report.json`. With `--json` the command prints the
+Every run writes `artifacts/runs/<run_id>/report.json`. With `--json` the command prints the
 run id, report path, summary, and exit code. Read the report for detail; `vectors export
 --format markdown` gives a paste-ready table for a PR or issue.
 

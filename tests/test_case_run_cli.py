@@ -39,7 +39,7 @@ def test_case_run_end_to_end(tmp_path, monkeypatch, capsys):
     assert report["summary"]["clean"] == 1
     assert report["providers"]["coord"]["implementation"]["name"] == "coord"
     assert report["providers"]["coord"]["missing_roles"] == []
-    run_dir = tmp_path / "artifacts" / "v2" / summary["run_id"]
+    run_dir = tmp_path / "artifacts" / "runs" / summary["run_id"]
     assert (run_dir / "report.html").exists()
     assert (run_dir / report["cases"][0]["id"] / "final.tx").exists()
 

@@ -2,13 +2,13 @@
 
 SP_PSBTLAB_MANIFEST names a psbt-lab adapter manifest (``psbt-lab.adapters/0.1``) and
 SP_PSBTLAB_ADAPTER names the entry to run. The shim starts that adapter once,
-negotiates its ``hello``, and answers the v2 contract with ``hello`` and ``judge``
+negotiates its ``hello``, and answers the provider contract with ``hello`` and ``judge``
 only.
 
 A parser adapter cannot assert BIP-375 validity, so the bridge only votes against a
 PSBT. A native-parse or inspect rejection rejects, with the adapter's class and message.
 A roundtrip that changes or drops a field rejects, and the reason names the field. A
-known behaviour (interop_lab KNOWN_FINDINGS) rejects with its label in the reason. A
+known behaviour (``KNOWN_FINDINGS``) rejects with its label in the reason. A
 roundtrip that only adds fields, and a clean parse, are n/a.
 """
 
@@ -264,7 +264,7 @@ def _check_identity(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> N
 
 
 def _unresolved_or_false(raw: bytes) -> bool:
-    """interop_lab's unresolved check, false for a PSBT the harness parser cannot read."""
+    """Whether a silent payment output is unresolved, false for a PSBT the harness parser cannot read."""
 
     try:
         return _unresolved(raw)
@@ -399,7 +399,7 @@ class Bridge:
 
     def _native_refusal(self, operation: str, reply: Mapping[str, Any], raw: bytes) -> str:
         reason = self._refusal(operation, reply)
-        # Same allowance as interop_lab: libwally refuses PSBTs with unresolved silent payment outputs.
+        # libwally refuses PSBTs with unresolved silent payment outputs.
         if operation == "native-parse" and self.adapter_id == "libwally" and _unresolved_or_false(raw):
             reason += f" (known behaviour {LIBWALLY_UNRESOLVED})"
         return reason

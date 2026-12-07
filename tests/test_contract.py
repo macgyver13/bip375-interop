@@ -5,7 +5,7 @@ from pathlib import Path
 
 from sp_interop.contract import PROTOCOL, ProviderClient, ProviderRejected, request, serve
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 FAKE = Path(__file__).with_name("fake_provider.py")
 
 

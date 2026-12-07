@@ -9,7 +9,7 @@ from embit.silent_payments import SilentPaymentsPSBT
 
 from sp_interop.providers import embit as embit_provider
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 
 
 def test_embit_provider_has_no_harness_validation_helpers():

@@ -8,7 +8,7 @@ from sp_interop.case import CaseSpec
 from sp_interop.prevouts import SATS_PER_BTC, ChainVerdict, OfflineBackend, backend_for
 from sp_interop.wallets import input_script
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 SEEDS = {"coldcard-a": "test-a", "jade-b": "test-b"}
 
 TWO_OWNERS = """

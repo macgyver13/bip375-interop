@@ -1,7 +1,7 @@
 # Sole owner only: SeedSigner cannot co-own a plain BIP-375 send.
 # Note: currently exercises embit.silent_payments.SilentPaymentsPSBT.sign_with
-# from the harness venv (matching SeedSigner psbt_views.py); checkout-isolated
-# execution against src/seedsigner/ is scheduled for Phase 3.
+# from the harness venv (matching SeedSigner psbt_views.py).
+# TODO: run against src/seedsigner/ in the checkout.
 id: seedsigner
 name: SeedSigner
 kind: device

@@ -14,7 +14,7 @@ from sp_interop.impact import diff_matrices
 from sp_interop.markdown import render_comparison_markdown, render_markdown
 from sp_interop.report import VECTOR_MATRIX_SCHEMA, validate_vector_matrix
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 _FORBIDDEN_GLYPHS = re.compile(r"[\u2013\u2014\U0001F300-\U0001FAFF\u2600-\u27BF]")
 
 

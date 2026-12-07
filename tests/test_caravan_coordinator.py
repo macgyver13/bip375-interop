@@ -107,7 +107,7 @@ def test_coordinator_real_dist_create_and_precondition_rejection(tmp_path: Path)
 @pytest.mark.parametrize("input_type", ["p2wpkh", "p2tr"])
 @pytest.mark.parametrize("root_path", [False, True])
 def test_declared_wallet_lifecycle(tmp_path: Path, input_type: str, root_path: bool):
-    from test_spdk_coordinator import assert_wallet_lifecycle
+    from .test_spdk_coordinator import assert_wallet_lifecycle
 
     if not (BASELINE_CHECKOUT / "packages/caravan-psbt/dist/index.js").is_file():
         pytest.skip("Caravan dist not built")

@@ -5,7 +5,7 @@ backend (`src/sp_interop/server.py`) serving an offline dark-mode web frontend
 (`src/sp_interop/ui/`) inside a native macOS `WKWebView` window (`desktop/BIP375 Interop.app`).
 
 Every button in the UI runs the exact same canonical `sp-interop` CLI commands and
-produces the exact same JSON reports under `artifacts/v2/` that agents and terminal users
+produces the exact same JSON reports under `artifacts/runs/` that agents and terminal users
 consume. Only one execution job runs at a time (concurrent launch attempts return HTTP
 `409 Conflict`) because simulators, QEMU, and regtest share local resources.
 

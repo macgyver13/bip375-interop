@@ -90,7 +90,7 @@ BRIDGE_LABELS = {
     (provider, label) for provider, labels in BRIDGE_LABELS.items() for label in labels
 ])
 def test_every_label_the_bridge_emits_matches_a_known_rule(provider, label):
-    rules = load_rules(Path(__file__).resolve().parents[2] / "findings.yaml")
+    rules = load_rules(Path(__file__).resolve().parents[1] / "findings.yaml")
     finding = Finding("judge-split", provider, "judge", 1,
                       f"{provider}: rejects (roundtrip changed x (known behaviour {label}))", "c")
     [matched] = match([finding], rules)

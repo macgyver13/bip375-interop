@@ -3,7 +3,7 @@ from pathlib import Path
 
 from sp_interop import cli
 
-SRC = Path(__file__).resolve().parents[2] / "src"
+SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 def _repo(tmp_path):

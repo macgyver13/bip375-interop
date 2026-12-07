@@ -1,7 +1,7 @@
 """Intent binding of a created PSBT against its case spec and prevouts.
 
-The v2 replacement for ``verification._verify_scenario_intent``, which only knows the
-old pubkey-only recipients.
+Unlike ``verification._verify_scenario_intent``, it knows the named recipient wallets
+(``rcpt-1``, ``rcpt-2``) as well as the pubkey-only ones.
 """
 
 from __future__ import annotations

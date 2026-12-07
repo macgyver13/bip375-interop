@@ -10,8 +10,8 @@ path = "src/main.rs"
 [dependencies]
 # Pinned to the spdk commit the baseline pins the "spdk" checkout to. That is
 # silent-pay's spdk commit (5c8a3823) plus a rust-psbt bump whose finalizer
-# accepts SIGHASH_DEFAULT on taproot inputs, so the validator and the MuSig2-SP
-# legs check PSBTs with the same SP code. This crate is the harness's own wrapper; the
+# accepts SIGHASH_DEFAULT on taproot inputs, so the validator checks PSBTs with
+# the same SP code as silent-pay. This crate is the harness's own wrapper; the
 # cryptography stays in spdk, same split as caravan_validate.cjs (in-repo
 # script) vs. Caravan's checkout. spdk pins rust-psbt by rev itself, and
 # Cargo.lock (committed) fixes the rest.

@@ -8,7 +8,7 @@ from sp_interop.manifest import ProviderManifest
 from sp_interop.psbtlab_manifests import generate
 from sp_interop.roles import Role
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 
 
 def adapters_file(path: Path, adapters) -> Path:

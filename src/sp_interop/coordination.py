@@ -1,8 +1,8 @@
-"""Coordinator manifests for v2 cases.
+"""Coordinator manifests for interop cases.
 
 Follows standard BIP-375 test wallet derivation field for field, so the four
 coordinator helpers read the same shape. The differences: txid, vout and the parent
-transaction come from a prevout backend, and recipients may be the v2 wallets
+transaction come from a prevout backend, and recipients may be the wallets
 ``rcpt-1`` and ``rcpt-2``, with BIP-352 labels on the spend key.
 """
 

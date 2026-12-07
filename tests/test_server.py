@@ -278,8 +278,8 @@ def live_server(tmp_path: Path):
     fake_bips = tmp_path / "bips"
     c1, c2 = _make_git_repo(fake_bips)
     artifact_root = tmp_path / "artifacts"
-    v2_dir = artifact_root / "v2"
-    v2_dir.mkdir(parents=True)
+    runs_dir = artifact_root / "runs"
+    runs_dir.mkdir(parents=True)
 
     before_report = _sample_vector_matrix(
         "vectors-20261207T100000Z-before",
@@ -298,9 +298,9 @@ def live_server(tmp_path: Path):
         "2026-12-07T12:00:00Z",
     )
 
-    write_vector_matrix(v2_dir / before_report["run_id"], before_report)
-    write_vector_matrix(v2_dir / after_report["run_id"], after_report)
-    write_report(v2_dir / interop_report["run_id"], interop_report)
+    write_vector_matrix(runs_dir / before_report["run_id"], before_report)
+    write_vector_matrix(runs_dir / after_report["run_id"], after_report)
+    write_report(runs_dir / interop_report["run_id"], interop_report)
 
     config_path = tmp_path / "interop.yaml"
     config_path.write_text(

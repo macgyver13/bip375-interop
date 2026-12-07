@@ -16,7 +16,7 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from sp_interop.core.psbt_maps import PSBT_MAGIC, PsbtEntry, PsbtMap, PsbtV2, parse_psbt  # noqa: E402
 

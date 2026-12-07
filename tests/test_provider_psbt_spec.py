@@ -11,7 +11,7 @@ import pytest
 from sp_interop.core.models import HarnessConfig
 from sp_interop.manifest import Registry
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 PSBT_SPEC = Path.home() / "src/psbt-spec"
 BINARY = PSBT_SPEC / "rust/target/release/psbt-spec"
 VECTORS = Path.home() / "src/bips/bip-0375/bip375_test_vectors.json"

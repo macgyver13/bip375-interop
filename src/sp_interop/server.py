@@ -432,11 +432,11 @@ class ServerContext:
         return env
 
     def list_runs(self) -> list[dict[str, Any]]:
-        v2_dir = self.artifact_root() / "v2"
-        if not v2_dir.is_dir():
+        runs_dir = self.artifact_root() / "runs"
+        if not runs_dir.is_dir():
             return []
         entries: list[tuple[str, float, dict[str, Any]]] = []
-        for report_path in v2_dir.glob("*/report.json"):
+        for report_path in runs_dir.glob("*/report.json"):
             try:
                 stat = report_path.stat()
                 data = json.loads(report_path.read_text())
@@ -490,7 +490,7 @@ class ServerContext:
 
     def report_path_for_run(self, run_id: str) -> Path:
         safe_id = _validate_run_id(run_id)
-        path = self.artifact_root() / "v2" / safe_id / "report.json"
+        path = self.artifact_root() / "runs" / safe_id / "report.json"
         if not path.is_file():
             raise FileNotFoundError(f"run not found: {safe_id}")
         return path
@@ -502,7 +502,7 @@ class ServerContext:
             raise ConfigurationError("either 'report' or 'run_id' is required")
         # Allow passing a bare run_id in the report field as a convenience.
         if "/" not in report and "\\" not in report and _SAFE_ID_RE.match(report):
-            candidate = self.artifact_root() / "v2" / report / "report.json"
+            candidate = self.artifact_root() / "runs" / report / "report.json"
             if candidate.is_file():
                 return candidate
         raw = Path(report)
@@ -893,7 +893,7 @@ class InteropRequestHandler(BaseHTTPRequestHandler):
                 compare_val = str(body["compare"]).strip()
                 # If a saved run_id is passed, resolve it to its report.json path.
                 if "/" not in compare_val and "@" not in compare_val and _SAFE_ID_RE.match(compare_val):
-                    candidate = self.ctx.artifact_root() / "v2" / compare_val / "report.json"
+                    candidate = self.ctx.artifact_root() / "runs" / compare_val / "report.json"
                     if candidate.is_file():
                         compare_val = str(candidate)
                 subargs.extend(["--compare", compare_val])

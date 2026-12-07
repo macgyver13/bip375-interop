@@ -4,11 +4,11 @@ In upstream SeedSigner (``src/seedsigner/views/psbt_views.py``), silent payment
 signing delegates directly to ``embit.silent_payments.SilentPaymentsPSBT.sign_with(root)``
 followed by ``PSBTParser.trim(psbt)``.
 
-Current limitation (Phase 3 will add checkout-isolated execution and revision
-verification): ``signer_worker.SeedSignerWorker`` imports ``embit`` from the harness
-``.venv`` and calls ``psbt.sign_with(root)`` directly rather than launching an isolated
-subprocess against the configured ``seedsigner`` checkout. It adds no custom validation
-rules and surfaces ``EmbitError`` as ``signer-refused``.
+TODO: run against the seedsigner checkout. ``signer_worker.SeedSignerWorker``
+imports ``embit`` from the harness ``.venv`` and calls ``psbt.sign_with(root)``
+directly rather than launching an isolated subprocess against the configured
+``seedsigner`` checkout. It adds no custom validation rules and surfaces
+``EmbitError`` as ``signer-refused``.
 
 SeedSigner signs as sole owner only, so a co-owned send is out of scope here.
 Only ``resolve`` is exposed because ``sign_with`` writes shares, output scripts, and

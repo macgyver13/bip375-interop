@@ -9,7 +9,7 @@ import pytest
 
 from sp_interop.contract import ProviderClient
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 FAKE_ADAPTER = Path(__file__).with_name("fake_psbtlab_adapter.py")
 FAKE_IDENTITY = {"name": "fake-wallet", "version": "1.0.0", "sourceRevision": "fake-wallet-test",
                  "artifactDigest": "sha256:" + "0" * 64}

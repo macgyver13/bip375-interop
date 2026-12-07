@@ -1314,7 +1314,7 @@ def projects_check(
 
     kit = [e.manifest.id for e in registry.installed() if e.manifest.kit]
     judges = vector_tier.judges_of(registry, [*kit, manifest.id])
-    out_dir = artifacts_dir or (registry.config.artifact_root / "v2")
+    out_dir = artifacts_dir or (registry.config.artifact_root / "runs")
     report = vector_tier.run(
         registry,
         vector_tier.default_path(registry),

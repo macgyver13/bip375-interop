@@ -1,4 +1,3 @@
-# Generated from scenarios/bip375-seedsigner-single.yaml by sp_interop.pinned. Do not edit by hand.
 id: bip375-seedsigner-single
 seed: 1597673922
 suite: bip375

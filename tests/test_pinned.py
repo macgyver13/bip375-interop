@@ -4,7 +4,7 @@ import pytest
 
 from sp_interop.case import CaseSpec
 
-PINNED = Path(__file__).resolve().parents[2] / "cases" / "pinned"
+PINNED = Path(__file__).resolve().parents[1] / "cases" / "pinned"
 CASES = sorted(PINNED.glob("*.yaml"))
 
 

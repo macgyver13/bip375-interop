@@ -47,7 +47,7 @@ When `--progress-json` is set, each line on `stderr` is a JSON object with `even
 {"event": "cell_done", "ts": "2026-12-07T18:00:01Z", "vector_id": "valid:0", "project": "btclib", "role": "judge", "status": "pass"}
 {"event": "hop_done", "ts": "2026-12-07T18:00:02Z", "case_id": "case-01", "hop": 2, "provider": "coldcard", "role": "contribute", "status": "ok"}
 {"event": "build_log", "ts": "2026-12-07T18:00:03Z", "project": "spdk", "line": "Compiling spdk-cli v0.1.0"}
-{"event": "run_done", "ts": "2026-12-07T18:00:10Z", "run_id": "vectors-20261207T180000Z-a1b2c3", "exit_code": 0, "report": "artifacts/v2/vectors-20261207T180000Z-a1b2c3/report.json"}
+{"event": "run_done", "ts": "2026-12-07T18:00:10Z", "run_id": "vectors-20261207T180000Z-a1b2c3", "exit_code": 0, "report": "artifacts/runs/vectors-20261207T180000Z-a1b2c3/report.json"}
 ```
 
 ## 2. The Three Canonical Workflows
@@ -111,7 +111,7 @@ sp-interop vectors export <report.json>
 - `--json`: Print compact run metadata (`run_id`, `report`, `summary`, `comparison.totals`,
   `exit_code`) to `stdout`. Use `--full-json` to print the complete `VectorMatrix` object to
   `stdout`. In all runs, the full `VectorMatrix` JSON is written to
-  `<artifact_root>/v2/<run_id>/report.json`.
+  `<artifact_root>/runs/<run_id>/report.json`.
 
 #### Exit Codes
 
@@ -198,7 +198,7 @@ sp-interop interop export-finding <report.json> <case_id>
 #### Output and Exit Codes
 
 All execution subcommands (`gate`, `run`, `replay`, `fuzz`) write an `InteropRun` JSON
-report to `<artifact_root>/v2/<run_id>/report.json` and print a JSON summary (`run_id`,
+report to `<artifact_root>/runs/<run_id>/report.json` and print a JSON summary (`run_id`,
 `report`, `summary`, `overview.verdict`, `exit_code`) when `--json` is passed.
 
 - `0`: Every case is `clean`, or every finding matches a known rule in `findings.yaml`.
@@ -691,31 +691,33 @@ To keep evaluation results trustworthy for BIP authors and implementers, every p
    provider MUST NOT silently run a different `.venv` package or stale Cargo pin while
    reporting the configured checkout's HEAD.
 
-### Provider Honesty Audit (Current State)
+### Provider Honesty Audit
 
-Every provider module under `src/sp_interop/providers/` and its backing worker or binary was
-audited against the rules above:
+Every provider module under `src/sp_interop/providers/` and its backing worker or binary,
+checked against the rules above. `tests/test_provider_honesty.py` guards the removed
+harness logic from coming back.
 
-| Provider | Shim and Backing Code | Roles | Compliance Status | Audit Findings | Phase 1 / Follow-up Remediation |
-|---|---|---|---|---|---|
-| `embit` | `providers/embit.py` | `judge` | **Non-compliant (Critical)** | Calls upstream `SilentPaymentsPSBT.parse()` and `psbt.validate_sp()`, then runs ~130 lines of harness-invented validation (`_input_pubkey`, `_sum_points`, `_scan_key_failure`, `_sp_failure`, `_signature_failure`) covering point-at-infinity, unknown-map scan keys, ECDH share coverage, DLEQ proof verification, output-script recomputation, pre-script signing, sighash rules, and ECDSA/Schnorr signature verification. Also imports `embit` from `.venv` without verifying it matches the configured checkout. | **Phase 1:** Delete `_input_pubkey`, `_sum_points`, `_scan_key_failure`, `_sp_failure`, and `_signature_failure`. Delegate `_judge_psbt` strictly to `SilentPaymentsPSBT.parse()` and `psbt.validate_sp()`. **Phase 3:** Enforce that imported `embit.__file__` resolves inside the configured `embit` checkout. |
-| `sparrow` | `providers/sparrow.py`, `sparrow-coordinator/.../Main.java` | `create`, `resolve` | **Non-compliant (Major)** | `sparrow.py` is thin, but `sparrow-coordinator/Main.java` implements ~100 lines of custom BIP-375/BIP-352 output derivation in `resolve()` (input key extraction, parity normalization, ECDH share summation, `BIP0352/SharedSecret` tagged hash, `tk` derivation, P2TR address computation, reflection to clear `modifiable`), plus custom share precondition and already-resolved output checks before calling Drongo's `psbt.validateSilentPayments()`. `create()` also uses reflection to set `modifiable = 0x03`. | **Phase 1:** Audit Drongo's upstream `PSBT` / `SilentPaymentUtils` API; replace harness-owned derivation math and precondition checks in `Main.java` with direct upstream Drongo calls, or remove unimplemented role claims (`resolve`) and expose Drongo's `validateSilentPayments` honestly rather than attributing harness Java math to Sparrow. |
-| `seedsigner` | `providers/seedsigner.py`, `signer_worker.py` (`SeedSignerWorker`) | `resolve` | **Partial (Upstream Fidelity)** | No harness-invented validation rules, and catches `EmbitError` cleanly as `signer-refused`. However, `SeedSignerWorker` does not execute SeedSigner's own checkout code (`src/seedsigner/`); it imports `embit.silent_payments.SilentPaymentsPSBT` directly from the harness `.venv` and calls `psbt.sign_with(root)`. | **Phase 1:** Document explicitly that `seedsigner` currently exercises `embit.sign_with` only, or isolate execution against the `seedsigner` checkout's actual signing path (analogous to `_krux_worker.py`). **Phase 3:** Verify tested revision matches the `seedsigner` checkout. |
-| `spdk` | `providers/spdk.py`, `spdk-coordinator/src/main.rs`, `spdk-cli/src/main.rs` | `create`, `resolve`, `finalize`, `extract`, `judge`, `receive` | **Partial (Precondition Guards and Revision Pin)** | `spdk.py` and `spdk-cli` delegate cleanly to `rust-psbt` (`Finalizer`, `extract_tx`) and `silentpayments` (`Receiver::scan_transaction`). However, `spdk-coordinator/src/main.rs` `resolve()` adds a harness precondition check for missing shares and a harness-side loop calling `psbt.derive_sp_output_scripts()` on already-resolved outputs before `client.commit_sp_outputs(psbt)`. `spdk-cli` also retains a MuSig2 `SkipSpOutputCheck` bypass. In addition, `Cargo.toml` pins `psbt` / `psbt-v2` git revisions independently of the local `spdk` checkout. | **Phase 1:** Remove the harness precondition guard and pre-commit output-script check in `spdk-coordinator/src/main.rs` so `resolve` delegates strictly to upstream `commit_sp_outputs`. **Phase 2:** Remove the MuSig2 `SkipSpOutputCheck` path when MuSig2 is parked. **Phase 3:** Build with managed Cargo patches against the configured `spdk` / `rust-psbt` checkout and report truthful compiled revisions. |
-| `btclib` | `providers/btclib.py`, `btclib_coordinator.py`, `signer_worker.py` (`BtclibWorker`) | `create`, `contribute`, `resolve`, `sign`, `finalize`, `extract`, `judge`, `receive` | **Partial (Minor Precondition Guard)** | `btclib.py` (`judge`, `finalize`, `extract`, `scan`) delegates strictly to `btclib_wallet` (`Psbt.parse`, `bip375.assert_as_valid`, `finalize`, `extract_tx`, `scan_transaction_outputs`). `BtclibWorker` composes upstream `btclib_wallet` primitives (`eligible_pub_keys`, `set_global_share`, `set_input_share`, `set_output_scripts`, `sign`) without adding custom validation. Only `btclib_coordinator.resolve_psbt` has a 5-line harness precondition check (`missing external hardware ECDH shares`) before calling `set_output_scripts(psbt)`. | **Phase 1:** Remove the harness precondition check in `btclib_coordinator.resolve_psbt` so upstream `set_output_scripts(psbt)` and `psbt.assert_valid()` decide rejection natively. |
-| `caravan` | `providers/caravan.py`, `caravan_validate.cjs`, `caravan_coordinator.cjs` | `create`, `resolve`, `judge` | **Compliant (Documented Glue)** | `caravan_validate.cjs` calls `new PsbtV2(bytes)` directly. `caravan_coordinator.cjs` `resolve` calls upstream `hasCompleteECDHCoverage()` and `computeSilentPaymentOutputScripts()`. `create` writes BIP32 root-path (`0x06`) and BIP-371 taproot keys (`0x16`, `0x17`) directly into `psbt.inputMaps` because `@caravan/psbt`'s builder lacks setters, then re-validates through `new PsbtV2(...)`. Zero harness-invented validation rules. | **Phase 1:** Keep as compliant; retain the documented manifest-serialization workaround comment in `caravan_coordinator.cjs` and remove it if upstream `@caravan/psbt` adds BIP-371 builder setters. |
-| `krux` | `providers/krux.py`, `providers/_krux_worker.py` | `contribute`, `resolve`, `sign` | **Compliant (Documented Glue)** | Runs upstream Krux `PSBTSigner(wallet, psbt, FORMAT_NONE)` and `signer.sign()` in an isolated `python -I -S` subprocess against Krux's checkout and vendored `embit`, stubbing hardware peripherals like Krux's own test suite. `krux.py` combines Krux's trimmed export with the input PSBT (and strips an auto-added zero fallback locktime when absent on input), leaving any conflicting field edits untouched for the engine to report. Zero custom validation rules. | **Phase 1:** No validation remediation needed; keep documented export-combine behavior. |
-| `bip375-reference` | `providers/bip375_reference.py` | `judge` | **Compliant** | Imports and runs upstream `validate_bip375_psbt` from `bip-0375/validator/validate_psbt.py` or `bip-0375/test_runner.py` (with `_sequential_checks()` calling upstream's four check functions in order on older `bips` commits). Zero custom validation rules. | **Phase 1:** No remediation needed. |
-| `coldcard` | `providers/coldcard.py`, `coldcard_psbt_worker.py` | `contribute`, `resolve`, `sign`, `spend` | **Compliant** | Uploads raw PSBT bytes to the headless MicroPython Coldcard simulator via `ckcc-protocol`, approves signing, and returns the simulator's output unchanged. Zero custom validation rules. | **Phase 1:** No validation remediation needed. (Separate reliability cleanup: preserve worker error codes so simulator crashes are distinguished from device refusals.) |
-| `jade` | `providers/jade.py`, `jade_worker.py` | `contribute`, `resolve`, `sign`, `spend` | **Compliant** | Calls `jade.sign_psbt(network, raw_psbt)` against a native Jade QEMU instance and returns the signed PSBT unchanged. Zero custom validation rules. | **Phase 1:** No validation remediation needed. (Separate reliability cleanup: preserve worker error codes so QEMU crashes are distinguished from device refusals.) |
-| `tx-verify` | `providers/tx_verify.py`, `tx-verify/src/main.rs` | `judge` (`final-tx`) | **Compliant** | Calls `bitcoinconsensus::verify_with_flags(..., VERIFY_ALL_PRE_TAPROOT \| VERIFY_TAPROOT)` on the extracted raw transaction and prevouts. Ground-truth consensus verifier; zero custom rules. | **Phase 1:** No remediation needed. |
-| `psbtlab-*` | `providers/psbtlab.py` | `judge` (opt-in) | **Compliant (Minor Policy Coupling)** | Bridges `psbt-lab.adapter/0.2` operations (`native-parse`, `inspect`, `roundtrip`, `extract`) and checks roundtrip fidelity via `semantic_diff`. Couples reason strings to harness `KNOWN_FINDINGS` / `LIBWALLY_UNRESOLVED` labels from `bip375_interop.interop_lab`. | **Phase 1/2:** Keep roundtrip diff check (checks adapter fidelity, not BIP-375 semantics); move known-finding label classification out of `psbtlab.py` into `findings.yaml` rules when `bip375_interop` is retired in Phase 2. |
+| Provider | Shim and backing code | Roles | Status | Notes |
+|---|---|---|---|---|
+| `bip375-reference` | `providers/bip375_reference.py` | `judge` | Compliant | Runs upstream `validate_bip375_psbt` from the `bips` checkout. |
+| `embit` | `providers/embit.py` | `judge` | Compliant | Calls only `SilentPaymentsPSBT.parse()` and `validate_sp()`, imported from the configured checkout. |
+| `btclib` | `providers/btclib.py`, `adapters/btclib_coordinator.py` | `create`, `contribute`, `resolve`, `sign`, `finalize`, `extract`, `judge`, `receive` | Compliant | Delegates to `btclib_wallet`. |
+| `spdk` | `providers/spdk.py`, `spdk-cli/`, `spdk-coordinator/` | `create`, `resolve`, `finalize`, `extract`, `judge`, `receive` | Compliant | Delegates to rust-psbt and `silentpayments`; the build pins and stamps the spdk revision. |
+| `caravan` | `providers/caravan.py`, `caravan_validate.cjs`, `caravan_coordinator.cjs` | `create`, `resolve`, `judge` | Compliant (documented glue) | `create` writes BIP32 root-path and BIP-371 keys directly because `@caravan/psbt` has no setters, then re-validates through `new PsbtV2(...)`. |
+| `sparrow` | `providers/sparrow.py`, `sparrow-coordinator/` | `create`, `judge` | Compliant | Exposes only Drongo's own `create` and `validateSilentPayments`. |
+| `coldcard` | `providers/coldcard.py`, `adapters/coldcard_psbt_worker.py` | `contribute`, `resolve`, `sign`, `spend` | Compliant | Hands raw PSBT bytes to the Coldcard simulator and returns its output unchanged. |
+| `jade` | `providers/jade.py`, `adapters/jade_worker.py` | `contribute`, `resolve`, `sign`, `spend` | Compliant | Calls `sign_psbt` on Jade in QEMU and returns its output unchanged. |
+| `krux` | `providers/krux.py`, `providers/_krux_worker.py` | `contribute`, `resolve`, `sign` | Compliant (documented glue) | Runs Krux's `PSBTSigner` headless against its checkout and vendored embit, then combines Krux's trimmed export with the input PSBT. |
+| `seedsigner` | `providers/seedsigner.py`, `adapters/signer_worker.py` | `resolve` | Partial | Runs `embit.sign_with` from the harness venv, not SeedSigner's checkout; `projects status` says so. |
+| `tx-verify` | `providers/tx_verify.py`, `tx-verify/` | `judge` (`final-tx`) | Compliant | `bitcoinconsensus::verify_with_flags` on the extracted transaction. |
+| `psbt-spec` | `providers/psbt_spec.py` | `judge` (optional) | Compliant | Passes psbt-spec's `GEN-*` rule IDs through unchanged. |
+| `psbtlab-*` | `providers/psbtlab.py` | `judge` (opt-in) | Compliant (minor policy coupling) | Checks adapter roundtrip fidelity; its known-behaviour labels (`KNOWN_FINDINGS`) live in the shim rather than in `findings.yaml`. |
 
 ---
 
 ## 6. Optional Ecosystem Bridge (`psbt-spec`)
 
-`psbt-spec` is an optional, non-authoritative plugin (Phase 5), never a required dependency
+`psbt-spec` is an optional, non-authoritative plugin, never a required dependency
 or ground-truth oracle:
 
 - When `psbt-spec` is installed and configured (`providers/psbt-spec.yaml`), it can vote as

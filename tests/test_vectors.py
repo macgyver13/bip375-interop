@@ -15,7 +15,7 @@ from sp_interop.contract import Result
 from sp_interop.report import VECTOR_MATRIX_SCHEMA, validate_vector_matrix
 from sp_interop.roles import Role
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 
 
 def _map(*fields):

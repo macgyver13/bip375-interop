@@ -20,7 +20,7 @@ def pytest_runtest_setup(item):
         pytest.skip("regtest test (set SP_INTEROP_REGTEST=1)")
 
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(scope="session")

@@ -497,7 +497,7 @@ def _case_run(args) -> int:
     ])
     started = _now()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
-    run_dir = config.artifact_root / "v2" / run_id
+    run_dir = config.artifact_root / "runs" / run_id
     emit = _progress if args.progress_json else None
     backend = backend_for(args.chain or OFFLINE, args.config)
     pool = Pool(registry, log_dir=run_dir / "logs")
@@ -567,7 +567,7 @@ def _gate(args) -> int:
     ])
     started = _now()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
-    run_dir = config.artifact_root / "v2" / run_id
+    run_dir = config.artifact_root / "runs" / run_id
     emit = _progress if args.progress_json else None
     backend = backend_for(args.chain or OFFLINE, args.config)
     pool = Pool(registry, log_dir=run_dir / "logs")
@@ -688,7 +688,7 @@ def _fuzz(args) -> int:
                                  [entry.manifest.checkout for entry in registry.installed()])
     started = _now()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
-    run_dir = config.artifact_root / "v2" / run_id
+    run_dir = config.artifact_root / "runs" / run_id
     emit = _progress if args.progress_json else None
     backends = Backends(args.config)
     pool = Pool(registry, log_dir=run_dir / "logs")
@@ -763,7 +763,7 @@ def _replay(args) -> int:
                                           and registry.providers[provider_id].installed])
     started = _now()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
-    run_dir = config.artifact_root / "v2" / run_id
+    run_dir = config.artifact_root / "runs" / run_id
     emit = _progress if getattr(args, "progress_json", False) else None
     backends = Backends(args.config)
     pool = Pool(registry, log_dir=run_dir / "logs")
@@ -941,7 +941,7 @@ def _vectors(registry: Registry, args: argparse.Namespace) -> int:
     for provider_id in providers or ():
         registry.get(provider_id)
     emit = _progress if args.progress_json else None
-    artifacts_dir = registry.config.artifact_root / "v2"
+    artifacts_dir = registry.config.artifact_root / "runs"
     report = run_vectors(
         registry,
         args.vectors,
@@ -1000,9 +1000,9 @@ def _provider_check(registry: Registry, manifest_path: Path) -> int:
         judges=judges,
         judges_only=not set(manifest.roles) & set(vector_tier.WORKFLOW_ROLES),
         rules=_rules(),
-        artifacts_dir=registry.config.artifact_root / "v2",
+        artifacts_dir=registry.config.artifact_root / "runs",
     )
-    json_path = write_vector_matrix(registry.config.artifact_root / "v2" / report["run_id"], report)
+    json_path = write_vector_matrix(registry.config.artifact_root / "runs" / report["run_id"], report)
     roles = vector_tier.role_verdicts(report, entry)
     for role in hello["missing_roles"]:
         roles[role] = "missing from hello"
@@ -1063,7 +1063,7 @@ def _vector_impact(registry: Registry, args: argparse.Namespace) -> int:
     judges = args.judges.split(",") if args.judges else None
     for judge_id in judges or ():
         registry.get(judge_id)
-    artifacts = registry.config.artifact_root / "v2"
+    artifacts = registry.config.artifact_root / "runs"
     before, after, runner = vector_impact(
         registry,
         args.before,
@@ -1200,7 +1200,7 @@ def _projects(args: argparse.Namespace) -> int:
             registry,
             args.target,
             rules=_rules(),
-            artifacts_dir=registry.config.artifact_root / "v2",
+            artifacts_dir=registry.config.artifact_root / "runs",
         )
         print(json.dumps(payload, indent=2) if args.json else render_check_text(payload))
         return code
@@ -1314,8 +1314,7 @@ def main(argv: list[str] | None = None) -> int:
         return _vectors_diff(args)
     if args.command not in ("interop", "providers", "case", "gate", "init", "compare", "fuzz",
                             "replay", "promote"):
-        # Filled in by later milestones (see docs/interop-v2-design.md).
-        print(f"sp-interop: {args.command}: not implemented in this milestone", file=sys.stderr)
+        print(f"sp-interop: {args.command}: not implemented", file=sys.stderr)
         return 2
     try:
         if args.command == "interop":

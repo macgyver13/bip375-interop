@@ -133,7 +133,7 @@ for line in sys.stdin:
 def _make_harness_repo(tmp_path: Path, checkouts: dict[str, dict], providers: dict[str, dict]) -> tuple[Path, Path]:
     repo = tmp_path / "harness"
     (repo / "providers").mkdir(parents=True)
-    real_src = Path(__file__).resolve().parents[2] / "src"
+    real_src = Path(__file__).resolve().parents[1] / "src"
     (repo / "src").symlink_to(real_src)
     for pid, manifest in providers.items():
         (repo / "providers" / f"{pid}.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))

@@ -4,7 +4,7 @@ Status: Phases 1 to 4 done except the items marked open. Target tool is `sp-inte
 
 ## Objective
 
-Build an automated mechanism in `bip375-interop-v2` to evaluate and sequence changes across:
+Build an automated mechanism in `bip375-interop` to evaluate and sequence changes across:
 1. BIP-375 test vectors (from `bip375-test-generator` revisions or PRs).
 2. The BIP-375 reference specification and validator / test runner (in `bips/bip-0375`).
 3. Consumer projects, libraries, and hardware wallets (such as `rust-psbt`, `spdk`, `btclib-wallet`, `seedsigner`, `coldcard`, `jade`, `caravan`).

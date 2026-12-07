@@ -1,3 +1,3 @@
-"""Role-based Silent Payments interoperability harness (interop v2)."""
+"""Role-based Silent Payments interoperability harness."""
 
 __version__ = "0.1.0"

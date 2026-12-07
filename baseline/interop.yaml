@@ -1,9 +1,7 @@
-# Primary profile: the BIP-375 line of every repo. Checkout revisions are pinned by
-# interop.lock. Live checkouts may move; `doctor` checks them before a run. See
-# ../docs/regression-plan.md.
+# Baseline kit profile: checkout revisions are pinned by interop.lock. `sp-interop init --kit`
+# fetches and builds them; `providers --delta ID` compares a live checkout with this lock.
 artifact_root: ../artifacts
 allow_dirty: false
-# BIP-375 line only; MuSig2-SP scenarios are judged by ../baseline-musig2.
 suites: [bip375]
 checkouts:
   silent-pay:

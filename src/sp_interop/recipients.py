@@ -1,8 +1,7 @@
 """Silent Payment receiver wallets with private scan keys, from published test seeds.
 
 The private keys here are public test material. ``recipient-a`` and ``recipient-b``
-are the old harness's pubkey-only recipients: still valid outputs, but nobody can
-scan for them.
+are pubkey-only recipients: still valid outputs, but nobody can scan for them.
 """
 
 from __future__ import annotations

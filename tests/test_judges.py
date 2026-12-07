@@ -18,7 +18,7 @@ from sp_interop.manifest import Registry
 from sp_interop.providers._judge import judge
 from sp_interop.vectors import hoist_task
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / "interop.yaml"
 VECTORS = Path("bip-0375/bip375_test_vectors.json")
 REFERENCE = "bip375-reference"

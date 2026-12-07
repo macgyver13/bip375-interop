@@ -9,7 +9,7 @@ from sp_interop.core.models import Checkout, HarnessConfig
 from sp_interop.manifest import ProviderManifest, Registry, missing_roles, rust_target
 from sp_interop.roles import Role
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 
 MANIFEST = {
     "id": "coldcard", "name": "Coldcard simulator", "kind": "device", "kit": False,
