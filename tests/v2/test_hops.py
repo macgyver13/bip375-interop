@@ -112,9 +112,20 @@ def test_one_participant_global_is_clean(run, tmp_path):
         ("extract", "fin", None, "ok"),
     ]
     assert [vote["judge"] for vote in case["hops"][0]["votes"]] == ["judge-a", "judge-b"]
-    assert case["final"]["script"]["verdict"] == "valid"
-    assert case["final"]["receivers"] == [
-        {"provider": "rcv", "found": 1, "expected": 1, "verdict": "found", "reason": ""}]
+    assert all("rule_ids" in vote for vote in case["hops"][0]["votes"])
+    assert case["ground_truth"] == case["final"]
+    assert len(case["ground_truth"]["txid"]) == 64
+    assert case["ground_truth"]["script"]["verdict"] == "valid"
+    assert case["ground_truth"]["script"]["provider"] == "tx-verify"
+    assert case["ground_truth"]["receivers"] == [{
+        "provider": "rcv",
+        "found": 1,
+        "expected": 1,
+        "outputs": [{"recipient": "rcpt-1", "vout": 0, "amount_sat": 99000, "label": None}],
+        "verdict": "found",
+        "reason": "",
+    }]
+    assert case["hops"][1]["psbt_diff"]["added"]
     directory = tmp_path / "art" / case["id"]
     for name in ("case.yaml", "prevouts.json", "01-create-coord.psbt", "02-resolve-signer-a.psbt",
                  "02-resolve-signer-a.diff.json", "02-resolve-signer-a.votes.json", "final.tx",
@@ -345,7 +356,7 @@ def test_spend_follows_a_found_output_and_ends_spent(run, tmp_path, monkeypatch)
         ("extract", "fin", "extract", "ok", None),
     ]
     assert [hop["n"] for hop in spend_hops(case)] == [6, 7, 8, 9]
-    assert "phase" not in case["hops"][0]
+    assert case["hops"][0]["phase"] is None
     assert case["final"]["spend"]["verdict"] == "spent"
     assert case["final"]["spend"]["tx"]
     assert case["final"]["spend"]["mempool"] is None

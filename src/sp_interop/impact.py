@@ -23,7 +23,7 @@ from .consumer import export_runner, export_vectors, find_flips, run_bips_runner
 from .manifest import Registry
 from .report import (
     CELL_STATUSES,
-    SCHEMA as LEGACY_SCHEMA,
+    LEGACY_REPORT_SCHEMA as LEGACY_SCHEMA,
     VECTOR_MATRIX_SCHEMA,
     validate_report,
     validate_vector_matrix,

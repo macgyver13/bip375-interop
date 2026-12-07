@@ -21,9 +21,15 @@ class Vote:
     judge: str
     verdict: str                       # accept | reject | n/a | error
     reason: str
+    rule_ids: tuple[str, ...] = ()
 
-    def to_dict(self) -> dict[str, str]:
-        return {"judge": self.judge, "verdict": self.verdict, "reason": self.reason}
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "judge": self.judge,
+            "verdict": self.verdict,
+            "reason": self.reason,
+            "rule_ids": list(self.rule_ids),
+        }
 
 
 def prevouts_payload(prevouts: Sequence[Prevout]) -> list[dict[str, Any]]:

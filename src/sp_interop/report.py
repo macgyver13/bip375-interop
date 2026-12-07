@@ -1,4 +1,4 @@
-"""Run report: the ``sp-interop.report/1`` JSON the GUI reads, plus an HTML view."""
+"""Run report: the ``sp-interop.interop-run/1`` JSON the GUI and CLI share, plus an HTML view."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ from sp_interop.core.errors import ConfigurationError
 from .findings import Rule
 from .hops import HARNESS
 
-SCHEMA = "sp-interop.report/1"
+INTEROP_RUN_SCHEMA = "sp-interop.interop-run/1"
+LEGACY_REPORT_SCHEMA = "sp-interop.report/1"
+SCHEMA = INTEROP_RUN_SCHEMA
 VECTOR_MATRIX_SCHEMA = "sp-interop.vector-matrix/1"
 CELL_STATUSES = ("pass", "fail", "differs", "unsupported", "error")
 VECTOR_MATRIX_TOP_LEVEL = (
@@ -22,19 +24,27 @@ VECTOR_MATRIX_TOP_LEVEL = (
     "vectors", "summary", "comparison", "coverage_gaps", "exit_code",
 )
 MODE_LABELS = {
-    "case": "Single case", "gate": "Project gate (pairwise)", "vectors": "BIP-375 vectors",
-    "fuzz": "Random fuzz", "replay": "Replay",
+    "case": "Single case", "run": "Single case", "gate": "Project gate (pairwise)",
+    "vectors": "BIP-375 vectors", "fuzz": "Random fuzz", "replay": "Replay",
 }
 GRID_ROLES = ("create", "contribute", "resolve", "sign", "finalize", "extract", "spend")
 KINDS = ("clean", "known", "stopped", "new")
-TOP_LEVEL = (
+INTEROP_RUN_TOP_LEVEL = (
+    "schema", "run_id", "mode", "started", "finished", "backend", "projects",
+    "cases", "overview", "coverage_gaps", "fuzz", "replay_of", "summary", "exit_code",
+)
+LEGACY_TOP_LEVEL = (
     "schema", "run_id", "mode", "started", "finished", "backend", "profile", "checkouts",
     "providers", "cases", "coverage", "summary", "exit_code",
 )
+TOP_LEVEL = INTEROP_RUN_TOP_LEVEL
 CASE_STATUSES = ("clean", "finding", "error")
 
 
-def summarize(cases: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+def summarize(
+    cases: Sequence[Mapping[str, Any]],
+    not_run: Sequence[str] = (),
+) -> dict[str, Any]:
     """Counts cases by status and findings by whether a rule matched them."""
 
     findings = [f for case in cases for f in case.get("findings", [])]
@@ -44,7 +54,36 @@ def summarize(cases: Sequence[Mapping[str, Any]]) -> dict[str, int]:
         "known": sum(1 for f in findings if f.get("rule")),
         "unmatched": sum(1 for f in findings if not f.get("rule")),
         "errors": sum(1 for case in cases if case["status"] == "error"),
+        "not_run": list(not_run),
     }
+
+
+def _normalize_projects(
+    providers: Mapping[str, Mapping[str, Any]],
+    projects: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    if projects is not None:
+        return {pid: dict(meta) for pid, meta in projects.items()}
+    result: dict[str, dict[str, Any]] = {}
+    for pid, info in providers.items():
+        raw_impl = info.get("implementation")
+        impl = None
+        if isinstance(raw_impl, Mapping):
+            impl = {
+                "name": raw_impl.get("name"),
+                "version": raw_impl.get("version"),
+                "source_revision": raw_impl.get("sourceRevision") or raw_impl.get("source_revision"),
+                "artifact_digest": raw_impl.get("artifactDigest") or raw_impl.get("artifact_digest"),
+            }
+        result[pid] = {
+            "installed": info.get("installed", True),
+            "kit": info.get("kit", False),
+            "implementation": impl,
+            "checkout": info.get("checkout"),
+            "capabilities": info.get("capabilities"),
+            "missing_roles": list(info.get("missing_roles", ())),
+        }
+    return result
 
 
 def build_report(
@@ -61,13 +100,38 @@ def build_report(
     gaps: Sequence[Mapping[str, Any]] = (),
     exit_code: int,
     rules: Sequence[Rule] = (),
+    projects: Mapping[str, Mapping[str, Any]] | None = None,
+    not_run: Sequence[str] = (),
+    fuzz: Mapping[str, Any] | None = None,
+    replay_of: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    labelled = [dict(case, label=case_label(case)) for case in cases]
-    report = {
-        "schema": SCHEMA, "run_id": run_id, "mode": mode, "mode_label": MODE_LABELS.get(mode, mode),
-        "started": started, "finished": finished, "backend": backend, "profile": profile,
-        "checkouts": dict(checkouts), "providers": dict(providers), "cases": labelled,
-        "coverage": {"gaps": list(gaps)}, "summary": summarize(labelled), "exit_code": exit_code,
+    labelled = []
+    for case in cases:
+        item = dict(case, label=case_label(case))
+        if "ground_truth" not in item and "final" in item:
+            item["ground_truth"] = item["final"]
+        item.setdefault("shrunk", None)
+        labelled.append(item)
+    gap_list = list(gaps)
+    report: dict[str, Any] = {
+        "schema": INTEROP_RUN_SCHEMA,
+        "run_id": run_id,
+        "mode": mode,
+        "mode_label": MODE_LABELS.get(mode, mode),
+        "started": started,
+        "finished": finished,
+        "backend": backend,
+        "profile": profile,
+        "projects": _normalize_projects(providers, projects),
+        "checkouts": dict(checkouts),
+        "providers": dict(providers),
+        "cases": labelled,
+        "coverage_gaps": gap_list,
+        "coverage": {"gaps": gap_list},
+        "fuzz": dict(fuzz) if fuzz is not None else None,
+        "replay_of": dict(replay_of) if replay_of is not None else None,
+        "summary": summarize(labelled, not_run=not_run),
+        "exit_code": exit_code,
     }
     report["overview"] = build_overview(report, rules)
     validate_report(report)
@@ -139,7 +203,11 @@ def _kind(case: Mapping[str, Any], item: Mapping[str, Any]) -> str:
 
 
 def _ground_truth(report: Mapping[str, Any]) -> dict[str, int]:
-    finals = [case["final"] for case in report["cases"] if case.get("final")]
+    finals = [
+        case.get("ground_truth") or case.get("final")
+        for case in report["cases"]
+        if case.get("ground_truth") or case.get("final")
+    ]
     script = [final.get("script") or {} for final in finals]
     receivers = [r for final in finals for r in final.get("receivers", []) if r.get("expected", 0) > 0]
     spends = [final.get("spend") or {} for final in finals]
@@ -246,9 +314,16 @@ def _grid(cases: Sequence[Mapping[str, Any]],
 
 
 def validate_report(report: Mapping[str, Any]) -> None:
-    if report.get("schema") != SCHEMA:
-        raise ConfigurationError(f"report schema must be {SCHEMA}")
-    for name in TOP_LEVEL:
+    schema = report.get("schema")
+    if schema == INTEROP_RUN_SCHEMA:
+        required = INTEROP_RUN_TOP_LEVEL
+    elif schema == LEGACY_REPORT_SCHEMA:
+        required = LEGACY_TOP_LEVEL
+    else:
+        raise ConfigurationError(
+            f"report schema must be {INTEROP_RUN_SCHEMA} (or legacy {LEGACY_REPORT_SCHEMA})"
+        )
+    for name in required:
         if name not in report:
             raise ConfigurationError(f"report is missing {name}")
     for case in report["cases"]:
@@ -345,7 +420,9 @@ def render_html(report: Mapping[str, Any]) -> str:
     ]
     for case in report["cases"]:
         parts.append(_case_html(case))
-    gaps = report["coverage"].get("gaps", [])
+    gaps = report.get("coverage_gaps")
+    if gaps is None:
+        gaps = (report.get("coverage") or {}).get("gaps", [])
     if gaps:
         parts.append("<section><h2>Coverage gaps</h2>")
         # Case-generating runs say how many pairwise cases a provider would add;
@@ -451,7 +528,7 @@ def _case_html(case: Mapping[str, Any]) -> str:
         ])
     parts.append("<h3>Hops</h3>")
     parts.append(_table(["#", "role", "provider", "status", "invariants", *judges], rows))
-    final = case.get("final") or {}
+    final = case.get("ground_truth") or case.get("final") or {}
     if final:
         script = final.get("script") or {}
         rows = [["script", script.get("verdict"), script.get("reason")]]

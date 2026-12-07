@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import yaml
 
@@ -15,6 +15,7 @@ from sp_interop.core.errors import ConfigurationError
 from sp_interop.core.test_seeds import TEST_MNEMONICS
 
 from .recipients import MAX_LABEL, known_recipient_ids, recipient
+from .roles import Role
 
 SUITES = ("bip375", "bip376")
 NETWORKS = ("regtest",)
@@ -296,3 +297,91 @@ def _outputs(value: Any, where_list: str = "outputs") -> tuple[OutputSpec, ...]:
                 raise _fail(f"{where}.label", f"{recipient_id} has no scan key to label with")
         result.append(OutputSpec(kind, amount, recipient_id, label))
     return tuple(result)
+
+
+_ADHOC_NAMES = ("alice", "bob", "carol", "dave")
+_ADHOC_SEEDS = ("test-a", "test-b", "test-c", "jade-single")
+_ADHOC_INPUT_SAT = 100_000
+_ADHOC_FEE_SAT = 1_000
+
+
+def _default_provider_for(registry: Any, role: Role, preferred: Sequence[str]) -> str | None:
+    if registry is None:
+        return preferred[0] if preferred else None
+    for provider_id in preferred:
+        entry = registry.providers.get(provider_id)
+        if entry is not None and entry.installed and role in entry.manifest.roles:
+            return provider_id
+    installed = sorted(
+        entry.manifest.id for entry in registry.installed()
+        if role in entry.manifest.roles
+    )
+    return installed[0] if installed else (preferred[0] if preferred else None)
+
+
+def build_adhoc_case_spec(
+    *,
+    coordinator: str,
+    signers: Sequence[str],
+    resolver: str | None = None,
+    finalizer: str | None = None,
+    extractor: str | None = None,
+    receivers: Sequence[str] | None = None,
+    spend: str | None = None,
+    judges: str | Sequence[str] = "all",
+    input_type: str = "p2wpkh",
+    sighash: str = "all",
+    mode: str = "per-input",
+    seed: int = 0,
+    registry: Any = None,
+) -> CaseSpec:
+    """Build a validated CaseSpec from ad-hoc role-chain flags."""
+
+    signer_list = list(signers)
+    if not signer_list:
+        raise ConfigurationError("ad-hoc case requires at least one --signer")
+    if len(signer_list) > len(_ADHOC_SEEDS):
+        raise ConfigurationError(f"ad-hoc case supports at most {len(_ADHOC_SEEDS)} signers")
+    participants = [
+        {"name": _ADHOC_NAMES[i], "provider": provider_id, "seed_id": _ADHOC_SEEDS[i]}
+        for i, provider_id in enumerate(signer_list)
+    ]
+    resolved_finalizer = finalizer or _default_provider_for(registry, Role.FINALIZE, (coordinator,))
+    resolved_extractor = extractor or _default_provider_for(
+        registry, Role.EXTRACT, (resolved_finalizer, coordinator) if resolved_finalizer else (coordinator,),
+    )
+    if receivers is not None:
+        resolved_receivers = list(receivers)
+    elif registry is not None:
+        resolved_receivers = sorted(
+            entry.manifest.id for entry in registry.installed()
+            if Role.RECEIVE in entry.manifest.roles
+        )
+    else:
+        resolved_receivers = []
+    sp_amount = _ADHOC_INPUT_SAT * len(signer_list) - _ADHOC_FEE_SAT
+    inputs = [
+        {"owner": p["name"], "type": input_type, "amount_sat": _ADHOC_INPUT_SAT, "sighash": sighash}
+        for p in participants
+    ]
+    outputs = [{"type": "silent-payment", "recipient": "rcpt-1", "amount_sat": sp_amount}]
+    payload: dict[str, Any] = {
+        "seed": seed,
+        "suite": "bip376" if spend is not None else "bip375",
+        "participants": participants,
+        "coordinator": coordinator,
+        "resolver": resolver if resolver is not None else participants[-1]["name"],
+        "finalizer": resolved_finalizer,
+        "extractor": resolved_extractor,
+        "receivers": resolved_receivers,
+        "judges": judges if isinstance(judges, str) else list(judges),
+        "contribution_mode": mode,
+        "inputs": inputs,
+        "outputs": outputs,
+    }
+    if spend is not None:
+        payload["spend"] = {
+            "provider": spend,
+            "outputs": [{"type": "p2wpkh", "amount_sat": sp_amount - _ADHOC_FEE_SAT}],
+        }
+    return CaseSpec.from_dict(payload)

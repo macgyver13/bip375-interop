@@ -16,7 +16,11 @@ from sp_interop.impact import (
     psbt_digests,
     render,
 )
-from sp_interop.report import SCHEMA as LEGACY_SCHEMA, VECTOR_MATRIX_SCHEMA, validate_vector_matrix
+from sp_interop.report import (
+    LEGACY_REPORT_SCHEMA as LEGACY_SCHEMA,
+    VECTOR_MATRIX_SCHEMA,
+    validate_vector_matrix,
+)
 
 
 def _cell(status: str, *, role: str = "judge", operation: str = "judge", reason: str | None = None) -> dict:

@@ -12,10 +12,12 @@ import base64
 import binascii
 import json
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from embit.base import EmbitError
+from embit.transaction import Transaction
 
 from sp_interop.core.invariants import assert_created_inputs, assert_resolution_preserves_signatures
 from sp_interop.core.invariants import _assert_phase_contract
@@ -192,6 +194,19 @@ def run_case(
                     progress, judge_ids(spec, registry, judges)).run()
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _txid(tx: bytes | None) -> str | None:
+    if tx is None:
+        return None
+    try:
+        return Transaction.parse(tx).txid().hex()
+    except (EmbitError, ValueError):
+        return None
+
+
 def _failure_class(hop: Hop) -> str:
     """A spender's failure is a spend-fail; any other provider's is a provider-error."""
 
@@ -200,7 +215,7 @@ def _failure_class(hop: Hop) -> str:
 
 def _spend_result(verdict: str, reason: str | None, tx: bytes | None = None,
                   chain=None) -> dict[str, Any]:
-    """final.spend: the verdict, its reason, and the spend transaction when one was extracted."""
+    """ground_truth.spend: the verdict, its reason, and the spend transaction when one was extracted."""
 
     return {"verdict": verdict, "reason": reason or "", "tx": None if tx is None else tx.hex(),
             "mempool": None if chain is None else chain.mempool,
@@ -242,16 +257,18 @@ class _CaseRun:
         self.manifest = build_manifest(spec, self.prevouts)
         confirms = spec.resolver != COORDINATOR and self.pool.claims(spec.coordinator, "sp-resolve")
         hops = self._walk(plan(spec, confirms), 1)
-        final = self._final(len(hops))
-        spend_hops, final["spend"] = self._spend(len(hops) + 1, final["mempool"])
+        ground_truth = self._final(len(hops))
+        spend_hops, ground_truth["spend"] = self._spend(len(hops) + 1, ground_truth["mempool"])
         hops += spend_hops
         errored = any(f.cls == "provider-error" for f in self.findings)
         status = "error" if errored else "finding" if self.findings else "clean"
         case = {
-            "id": spec.case_id, "seed": spec.seed, "spec": spec.to_dict(), "status": status,
-            "hops": hops, "final": final,
+            "id": spec.case_id, "seed": spec.seed, "backend": self.backend.name,
+            "spec": spec.to_dict(), "status": status,
+            "hops": hops, "ground_truth": ground_truth, "final": ground_truth,
             "findings": [{"class": f.cls, "provider": f.provider, "role": f.role, "hop": f.hop,
                           "reason": f.reason, "rule": None} for f in self.findings],
+            "shrunk": None,
         }
         (self.dir / "case.json").write_text(json.dumps(case, indent=2) + "\n")
         self._emit({"event": "case", "case": spec.case_id, "status": status,
@@ -266,13 +283,22 @@ class _CaseRun:
             if hop.kind == "coordinator-resolve" and self.resolved_early:
                 # A participant already resolved the outputs, so this resolve only confirms.
                 hop = replace(hop, kind="confirm")
-            record = {"n": n, "role": hop.role, "operation": hop.operation, "provider": hop.provider,
-                      "status": "skipped", "artifact": None,
-                      "invariants": {"ok": True, "failures": []}, "votes": []}
-            if hop.participant is not None:
-                record["participant"] = hop.participant
-            if hop.phase == SPEND_PHASE:
-                record["phase"] = SPEND_PHASE
+            record: dict[str, Any] = {
+                "n": n,
+                "kind": hop.kind,
+                "phase": SPEND_PHASE if hop.phase == SPEND_PHASE else None,
+                "role": hop.role,
+                "operation": hop.operation,
+                "provider": hop.provider,
+                "participant": hop.participant,
+                "stage": hop.stage,
+                "status": "skipped",
+                "reason": None,
+                "artifact": None,
+                "psbt_diff": {"added": [], "removed": [], "modified": []},
+                "invariants": {"ok": True, "failures": []},
+                "votes": [],
+            }
             records.append(record)
             if self._signed_while_resolving(hop):
                 record["reason"] = "signed while resolving early"
@@ -304,6 +330,7 @@ class _CaseRun:
             self._check(n, hop, produced, record)
         except _INVARIANT_ERRORS as exc:
             record["invariants"] = {"ok": False, "failures": [str(exc)]}
+            record["reason"] = str(exc)
             self._stop("invariant-violation", hop.provider, hop.role, n, str(exc))
             return
         if hop.stage is None:
@@ -329,8 +356,9 @@ class _CaseRun:
         if not result.ok:
             record["status"] = result.status
             error = result.error or {}
-            self._stop(_failure_class(hop), hop.provider, hop.role, n,
-                       f"reset {result.status}: {error.get('class')}: {error.get('message')}")
+            reason = f"reset {result.status}: {error.get('class')}: {error.get('message')}"
+            record["reason"] = reason
+            self._stop(_failure_class(hop), hop.provider, hop.role, n, reason)
             return False
         self.loaded[hop.provider] = seed
         return True
@@ -343,8 +371,9 @@ class _CaseRun:
         record["status"] = result.status
         if not result.ok:
             error = result.error or {}
-            self._stop(_failure_class(hop), hop.provider, hop.role, n,
-                       f"{result.status}: {error.get('class')}: {error.get('message')}")
+            reason = f"{result.status}: {error.get('class')}: {error.get('message')}"
+            record["reason"] = reason
+            self._stop(_failure_class(hop), hop.provider, hop.role, n, reason)
             return None
         try:
             if hop.kind == "extract":
@@ -352,7 +381,9 @@ class _CaseRun:
             return base64.b64decode(result.output["psbt"], validate=True)
         except (KeyError, TypeError, ValueError, binascii.Error) as exc:
             record["status"] = "malformed"
-            self._stop(_failure_class(hop), hop.provider, hop.role, n, f"malformed output: {exc!r}")
+            reason = f"malformed output: {exc!r}"
+            record["reason"] = reason
+            self._stop(_failure_class(hop), hop.provider, hop.role, n, reason)
             return None
 
     def _payload(self, hop: Hop) -> dict[str, Any]:
@@ -396,9 +427,11 @@ class _CaseRun:
                 self.tx = produced
             return
         diff = semantic_diff(self.current, produced)
-        (self.dir / f"{n:02d}-{hop.role}-{hop.provider}.diff.json").write_text(json.dumps(
-            {name: [asdict(change) for change in getattr(diff, name)]
-             for name in ("added", "removed", "modified")}, indent=2) + "\n")
+        diff_dict = {name: [asdict(change) for change in getattr(diff, name)]
+                     for name in ("added", "removed", "modified")}
+        record["psbt_diff"] = diff_dict
+        (self.dir / f"{n:02d}-{hop.role}-{hop.provider}.diff.json").write_text(
+            json.dumps(diff_dict, indent=2) + "\n")
         if hop.kind == "finalize":
             # A finalizer legitimately drops signing fields, so no additive merge here;
             # what it must keep is the committed transaction.
@@ -428,11 +461,18 @@ class _CaseRun:
         self.current = merged
 
     def _final(self, extract_n: int) -> dict[str, Any]:
-        final: dict[str, Any] = {"script": {"verdict": "skipped", "reason": "case stopped"},
-                                 "receivers": [], "mempool": None, "mined": None, "spend": None}
+        final: dict[str, Any] = {
+            "txid": None,
+            "script": {"verdict": "skipped", "provider": TX_VERIFY, "reason": "case stopped"},
+            "receivers": [],
+            "mempool": None,
+            "mined": None,
+            "spend": None,
+        }
         if self.stopped:
             return final
         extractor = self.spec.extractor
+        final["txid"] = _txid(self.tx)
         final["script"] = self._script_verdict(self.tx, self.prevouts, extract_n, "consensus-reject")
         final["receivers"] = [self._scan(provider) for provider in self.spec.receivers]
         chain = self.backend.settle(self.tx, self.prevouts)
@@ -447,19 +487,19 @@ class _CaseRun:
 
         entry = self.registry.providers.get(TX_VERIFY)
         if entry is None or not entry.installed:
-            return {"verdict": "n/a", "reason": f"{TX_VERIFY} is not installed"}
+            return {"verdict": "n/a", "provider": TX_VERIFY, "reason": f"{TX_VERIFY} is not installed"}
         vote = collect(self.pool, [TX_VERIFY], "final-tx", tx=tx, prevouts=prevouts)[0]
         if vote.verdict == "reject":
             self._finding(cls, self.spec.extractor, Role.EXTRACT.value, extract_n, vote.reason)
         elif vote.verdict == "error":
             self._finding("provider-error", TX_VERIFY, Role.JUDGE.value, None, vote.reason)
         return {"verdict": {"accept": "valid", "reject": "invalid"}.get(vote.verdict, vote.verdict),
-                "reason": vote.reason}
+                "provider": TX_VERIFY, "reason": vote.reason}
 
     def _spend(self, first: int, send_mempool: bool | None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         """The BIP-376 spend of the first silent payment output a receiver found.
 
-        Returns the spend's hop records and final.spend, or None when the case has no spend.
+        Returns the spend's hop records and ground_truth.spend, or None when the case has no spend.
         """
 
         spend = self.spec.spend
@@ -506,7 +546,7 @@ class _CaseRun:
         expected = [(item.recipient, vout, item.amount_sat)
                     for vout, item in enumerate(self.spec.outputs)
                     if item.type == "silent-payment" and recipient(item.recipient).scannable]
-        verdict = {"provider": provider, "found": 0, "expected": len(expected)}
+        verdict: dict[str, Any] = {"provider": provider, "found": 0, "expected": len(expected), "outputs": []}
         if not expected:
             return {**verdict, "verdict": "n/a", "reason": "no scannable silent payment output"}
         labels: dict[str, set[int]] = {}
@@ -525,8 +565,9 @@ class _CaseRun:
             reason = f"{result.status}: {error.get('class')}: {error.get('message')}"
             self._finding("provider-error", provider, Role.RECEIVE.value, None, reason)
             return {**verdict, "verdict": "error", "reason": reason}
-        found = {(item.get("recipient"), item.get("vout"), item.get("amount_sat"))
-                 for item in result.output.get("found", []) if isinstance(item, Mapping)}
+        raw_found = [dict(item) for item in result.output.get("found", []) if isinstance(item, Mapping)]
+        verdict["outputs"] = raw_found
+        found = {(item.get("recipient"), item.get("vout"), item.get("amount_sat")) for item in raw_found}
         missed = [item for item in expected if item not in found]
         self.received.update(item for item in expected if item in found)
         verdict["found"] = len(expected) - len(missed)
@@ -546,4 +587,4 @@ class _CaseRun:
 
     def _emit(self, event: dict[str, Any]) -> None:
         if self.progress is not None:
-            self.progress(event)
+            self.progress({"ts": _now(), **event})

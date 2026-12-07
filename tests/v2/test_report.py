@@ -42,7 +42,7 @@ def _report(cases=(CASE,)):
 def test_summary_counts():
     clean = {**CASE, "id": "c-1", "status": "clean", "findings": []}
     assert _report([CASE, clean])["summary"] == {
-        "cases": 2, "clean": 1, "known": 1, "unmatched": 1, "errors": 0,
+        "cases": 2, "clean": 1, "known": 1, "unmatched": 1, "errors": 0, "not_run": [],
     }
 
 

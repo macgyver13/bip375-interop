@@ -27,13 +27,19 @@ from .impact import (
     vector_impact,
 )
 from .markdown import render_comparison_markdown, render_markdown
-from .case import CaseSpec
+from .case import (
+    CONTRIBUTION_MODES,
+    INPUT_TYPES,
+    SIGHASHES,
+    CaseSpec,
+    build_adhoc_case_spec,
+)
 from .compare import compare as compare_reports, render_text
 from .contract import ProviderClient
 from .delta import delta
 from .findings import Finding, exit_code, load_rules, match
 from .fuzz import OFFLINE, REGTEST, Backends, shrink, signatures, stream, write_pinned
-from .generate import coverage_gaps, pairwise
+from .generate import Catalog, coverage_gaps, pairwise
 from .hops import TX_VERIFY, judge_ids, run_case
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
 from .pool import Pool
@@ -42,6 +48,77 @@ from .source import source_of
 from .report import build_report, validate_report, write_report, write_vector_matrix
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _add_interop_gate_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--budget", default="10m",
+                        help="stop starting cases after this, e.g. 90s, 10m")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--chain", choices=(OFFLINE, REGTEST))
+    parser.add_argument("--spend", action="store_true",
+                        help="restrict gate cases to BIP-376 spend scenarios")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print the cases and gaps; run nothing")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--progress-json", action="store_true")
+
+
+def _add_interop_run_args(parser: argparse.ArgumentParser, *, require_spec: bool = False) -> None:
+    if require_spec:
+        parser.add_argument("spec", type=Path)
+    else:
+        parser.add_argument("spec", nargs="?", type=Path, help="optional declarative CASE_SPEC.yaml")
+        parser.add_argument("--coordinator", metavar="ID", help="coordinator provider id for ad-hoc chain")
+        parser.add_argument("--signer", action="extend", nargs="+", metavar="ID",
+                            help="signer provider id(s) for ad-hoc chain (repeatable or comma-separated)")
+        parser.add_argument("--resolver", metavar="TARGET",
+                            help="'coordinator' or participant name (e.g. alice, bob)")
+        parser.add_argument("--finalizer", metavar="ID", help="finalizer provider id")
+        parser.add_argument("--extractor", metavar="ID", help="extractor provider id")
+        parser.add_argument("--receiver", action="extend", nargs="+", metavar="ID",
+                            help="receiver provider id(s) (repeatable or comma-separated)")
+        parser.add_argument("--spend", metavar="ID", help="BIP-376 spender provider id")
+        parser.add_argument("--input-type", choices=INPUT_TYPES, default="p2wpkh",
+                            help="input script type for ad-hoc chain")
+        parser.add_argument("--sighash", choices=SIGHASHES, default="all",
+                            help="input sighash for ad-hoc chain")
+        parser.add_argument("--mode", choices=CONTRIBUTION_MODES, default="per-input",
+                            help="contribution mode for ad-hoc chain")
+        parser.add_argument("--seed", type=int, default=0, help="seed for ad-hoc chain")
+    parser.add_argument("--chain", choices=(OFFLINE, REGTEST))
+    parser.add_argument("--judges", help="comma list of judge provider ids (default: the case's)")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--progress-json", action="store_true")
+
+
+def _add_interop_fuzz_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--budget", required=True,
+                        help="stop starting cases after this, e.g. 90s, 10m")
+    parser.add_argument("--chain", choices=(OFFLINE, REGTEST),
+                        help="run every case on the named chain backend")
+    parser.add_argument("--regtest-sample", type=float, default=0.0, metavar="F",
+                        help="fraction of offline cases run on regtest instead (0 to 1)")
+    parser.add_argument("--max-cases", type=int, help="stop after this many cases")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--progress-json", action="store_true")
+
+
+def _add_interop_replay_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("report", type=Path)
+    parser.add_argument("case")
+    parser.add_argument("--chain", choices=(OFFLINE, REGTEST),
+                        help="backend (default: the one the case ran on)")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--progress-json", action="store_true")
+
+
+def _add_interop_promote_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("report", type=Path)
+    parser.add_argument("case")
+    parser.add_argument("--name", help="pinned case name (default: the case id)")
+    parser.add_argument("--json", action="store_true")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -59,13 +136,22 @@ def _parser() -> argparse.ArgumentParser:
                            help="compare one provider's checkout with its build stamp and the baseline lock")
     providers.add_argument("--baseline-lock", type=Path,
                            help="lock that --delta compares against (default baseline/interop.lock)")
-    case = commands.add_parser("case", help="run one case spec")
+    interop = commands.add_parser("interop", help="end-to-end multi-party interoperability workflows")
+    interop_commands = interop.add_subparsers(dest="interop_command", required=True)
+    _add_interop_gate_args(interop_commands.add_parser("gate", help="pairwise rows for one provider"))
+    _add_interop_run_args(interop_commands.add_parser("run", help="run a case YAML or ad-hoc role chain"))
+    _add_interop_replay_args(interop_commands.add_parser("replay", help="re-run one case from a report"))
+    _add_interop_promote_args(interop_commands.add_parser("promote", help="write a report's case to cases/pinned/"))
+    _add_interop_fuzz_args(interop_commands.add_parser("fuzz", help="seeded random multi-party cases"))
+    i_export = interop_commands.add_parser(
+        "export-finding", help="export a failing case as a vector or test stub (Phase 5)")
+    i_export.add_argument("report", type=Path)
+    i_export.add_argument("case")
+    i_export.add_argument("--format", required=True, choices=("bip-vector", "silentwitness"))
+    i_export.add_argument("--out", type=Path, metavar="PATH")
+    case = commands.add_parser("case", help="compatibility alias for `interop run`")
     case_commands = case.add_subparsers(dest="case_command", required=True)
-    run = case_commands.add_parser("run")
-    run.add_argument("spec", type=Path)
-    run.add_argument("--chain", choices=("regtest",))
-    run.add_argument("--progress-json", action="store_true")
-    run.add_argument("--judges", help="comma list of judge provider ids (default: the case's)")
+    _add_interop_run_args(case_commands.add_parser("run"), require_spec=True)
     vectors = commands.add_parser("vectors", help="evaluate, diff, or export BIP-375 vector matrices")
     vectors_commands = vectors.add_subparsers(dest="vectors_command", required=True)
     v_run = vectors_commands.add_parser("run", help="evaluate a BIP-375 vector set across projects")
@@ -119,15 +205,7 @@ def _parser() -> argparse.ArgumentParser:
                           help="write exported content to PATH instead of stdout")
     check = commands.add_parser("provider-check", help="Level 0 for one provider")
     check.add_argument("manifest", type=Path)
-    gate = commands.add_parser("gate", help="pairwise rows for one provider")
-    gate.add_argument("--project", required=True)
-    gate.add_argument("--budget", default="10m",
-                      help="stop starting cases after this, e.g. 90s, 10m")
-    gate.add_argument("--chain", choices=("regtest",))
-    gate.add_argument("--progress-json", action="store_true")
-    gate.add_argument("--seed", type=int, default=0)
-    gate.add_argument("--dry-run", action="store_true",
-                      help="print the cases and gaps; run nothing")
+    _add_interop_gate_args(commands.add_parser("gate", help="compatibility alias for `interop gate`"))
     init = commands.add_parser("init", help="fetch and build kit checkouts")
     init.add_argument("--kit", action="store_true", required=True)
     init.add_argument("--dry-run", action="store_true",
@@ -138,24 +216,9 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("report", type=Path)
     compare.add_argument("--published", type=Path, required=True)
     compare.add_argument("--json", action="store_true")
-    fuzz = commands.add_parser("fuzz", help="seeded random cases")
-    fuzz.add_argument("--seed", type=int, required=True)
-    fuzz.add_argument("--budget", required=True,
-                      help="stop starting cases after this, e.g. 90s, 10m")
-    fuzz.add_argument("--chain", choices=("regtest",), help="run every case on regtest")
-    fuzz.add_argument("--regtest-sample", type=float, default=0.0, metavar="F",
-                      help="fraction of offline cases run on regtest instead (0 to 1)")
-    fuzz.add_argument("--max-cases", type=int, help="stop after this many cases")
-    fuzz.add_argument("--progress-json", action="store_true")
-    replay = commands.add_parser("replay", help="re-run one case from a report, alone")
-    replay.add_argument("report", type=Path)
-    replay.add_argument("case")
-    replay.add_argument("--chain", choices=("regtest",),
-                        help="backend (default: the one the case ran on)")
-    promote = commands.add_parser("promote", help="write a report's case to cases/pinned/")
-    promote.add_argument("report", type=Path)
-    promote.add_argument("case")
-    promote.add_argument("--name", help="pinned case name (default: the case id)")
+    _add_interop_fuzz_args(commands.add_parser("fuzz", help="compatibility alias for `interop fuzz`"))
+    _add_interop_replay_args(commands.add_parser("replay", help="compatibility alias for `interop replay`"))
+    _add_interop_promote_args(commands.add_parser("promote", help="compatibility alias for `interop promote`"))
     consumer_test = commands.add_parser("consumer-test", help="evaluate consumer test runner against test vector revisions")
     consumer_test.add_argument("runners", nargs="+", help="runner revisions (e.g. bips@uukqmpnx- bips@uukqmpnx)")
     consumer_test.add_argument("--vectors", nargs="+", required=True, help="vector revisions (e.g. bip375-test-generator@tvknsxnx)")
@@ -248,12 +311,97 @@ def _case_providers(spec: CaseSpec, registry: Registry, judges: tuple[str, ...])
     return list(dict.fromkeys(named))
 
 
+def _build_run_spec(args, registry: Registry) -> CaseSpec:
+    spec_path = getattr(args, "spec", None)
+    coordinator = getattr(args, "coordinator", None)
+    signers = _split_csv(getattr(args, "signer", None))
+    resolver = getattr(args, "resolver", None)
+    finalizer = getattr(args, "finalizer", None)
+    extractor = getattr(args, "extractor", None)
+    receivers = _split_csv(getattr(args, "receiver", None))
+    spend = getattr(args, "spend", None)
+    adhoc_flags = any(x is not None for x in (
+        coordinator, signers, resolver, finalizer, extractor, receivers, spend,
+    ))
+    if spec_path is not None and adhoc_flags:
+        raise ConfigurationError("cannot combine a case YAML file with ad-hoc role-chain flags")
+    if spec_path is not None:
+        return CaseSpec.from_yaml(spec_path)
+    if not adhoc_flags:
+        raise ConfigurationError("provide either a CASE_SPEC.yaml file or --coordinator and --signer flags")
+    if not coordinator:
+        raise ConfigurationError("ad-hoc interop run requires --coordinator")
+    if not signers:
+        raise ConfigurationError("ad-hoc interop run requires at least one --signer")
+    return build_adhoc_case_spec(
+        coordinator=coordinator,
+        signers=signers,
+        resolver=resolver,
+        finalizer=finalizer,
+        extractor=extractor,
+        receivers=receivers,
+        spend=spend,
+        judges=tuple(args.judges.split(",")) if args.judges else "all",
+        input_type=getattr(args, "input_type", "p2wpkh"),
+        sighash=getattr(args, "sighash", "all"),
+        mode=getattr(args, "mode", "per-input"),
+        seed=getattr(args, "seed", 0),
+        registry=registry,
+    )
+
+
+def _projects_section(registry: Registry, pool: Pool, used) -> dict:
+    result = {}
+    for provider_id in used:
+        entry = registry.providers.get(provider_id)
+        if entry is None:
+            continue
+        raw_impl = pool.implementations.get(provider_id)
+        src = source_of(registry, entry, raw_impl)
+        impl = None
+        if isinstance(raw_impl, dict):
+            impl = {
+                "name": raw_impl.get("name"),
+                "version": raw_impl.get("version"),
+                "source_revision": raw_impl.get("sourceRevision") or raw_impl.get("source_revision"),
+                "artifact_digest": raw_impl.get("artifactDigest") or raw_impl.get("artifact_digest"),
+            }
+        checkout = None
+        if entry.manifest.checkout is not None:
+            checkout = {
+                "name": entry.manifest.checkout,
+                "head_revision": src.get("revision"),
+                "dirty": src.get("dirty"),
+                "stale": src.get("stale"),
+            }
+        result[provider_id] = {
+            "installed": entry.installed,
+            "kit": entry.manifest.kit,
+            "implementation": impl,
+            "checkout": checkout,
+            "capabilities": pool.capabilities.get(provider_id),
+            "missing_roles": list(pool.missing_roles.get(provider_id, ())),
+        }
+    return result
+
+
+def _emit_run_done(emit, run_id: str, code: int, json_path: Path) -> None:
+    if emit is not None:
+        emit({
+            "event": "run_done",
+            "ts": _now(),
+            "run_id": run_id,
+            "exit_code": code,
+            "report": str(json_path),
+        })
+
+
 def _case_run(args) -> int:
     config = load_config(args.config)
     if args.allow_dirty:
         config = replace(config, allow_dirty=True)
     registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
-    spec = CaseSpec.from_yaml(args.spec)
+    spec = _build_run_spec(args, registry)
     override = tuple(args.judges.split(",")) if args.judges else None
     judges = judge_ids(spec, registry, override)
     used = _case_providers(spec, registry, judges)
@@ -266,50 +414,42 @@ def _case_run(args) -> int:
         print(f"sp-interop: case {spec.case_id} needs providers that are not installed: "
               + ", ".join(missing), file=sys.stderr)
         return 2
-    rules_path = REPO_ROOT / "findings.yaml"
-    rules = load_rules(rules_path) if rules_path.exists() else ()
-    checkouts = {}
-    for provider_id in used:
-        entry = registry.providers.get(provider_id)
-        name = entry.manifest.checkout if entry is not None and entry.installed else None
-        if name is not None and name not in checkouts:
-            state = inspect_checkout(config.checkouts[name], config.allow_dirty)
-            checkouts[name] = {"revision": state.revision, "dirty": state.dirty}
+    rules = _rules()
+    checkouts = _checkout_states(config, [
+        registry.providers[provider_id].manifest.checkout
+        for provider_id in used
+        if provider_id in registry.providers and registry.providers[provider_id].installed
+    ])
     started = _now()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
     run_dir = config.artifact_root / "v2" / run_id
-
-    def progress(event: dict) -> None:
-        print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
-
-    backend = backend_for(args.chain or "offline", args.config)
+    emit = _progress if args.progress_json else None
+    backend = backend_for(args.chain or OFFLINE, args.config)
     pool = Pool(registry, log_dir=run_dir / "logs")
     try:
-        case = run_case(spec, registry, backend, run_dir, pool,
-                        progress if args.progress_json else None, judges=override)
+        case = run_case(spec, registry, backend, run_dir, pool, emit, judges=override)
     finally:
         pool.close_all()
         backend.close()
-    matches = match([Finding(f["class"], f["provider"], f["role"], f["hop"], f["reason"], case["id"])
-                     for f in case["findings"]], rules)
-    for item, matched in zip(case["findings"], matches):
-        item["rule"] = matched.rule.id if matched.rule is not None else None
+    matches = _match_case(case, rules)
     code = exit_code(matches, rules, full_run=False)
-    providers = {
-        provider_id: {"installed": registry.providers[provider_id].installed,
-                      "implementation": pool.implementations.get(provider_id),
-                      "capabilities": pool.capabilities.get(provider_id),
-                      "kit": registry.providers[provider_id].manifest.kit,
-                      "missing_roles": list(pool.missing_roles.get(provider_id, ()))}
-        for provider_id in used if provider_id in registry.providers
-    }
-    report = build_report(run_id=run_id, mode="case", started=started, finished=_now(),
-                          backend=backend.name, profile=None, checkouts=checkouts,
-                          providers=providers, cases=[case], exit_code=code, rules=rules)
+    mode = "run" if args.command == "interop" else "case"
+    report = build_report(
+        run_id=run_id, mode=mode, started=started, finished=_now(),
+        backend=backend.name, profile=None, checkouts=checkouts,
+        providers=_providers_section(registry, pool, used),
+        projects=_projects_section(registry, pool, used),
+        cases=[case], exit_code=code, rules=rules,
+    )
     json_path, html_path = write_report(run_dir, report)
-    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
-                      "case": case["id"], "status": case["status"],
-                      "summary": report["summary"], "exit_code": code}, indent=2))
+    if args.command == "interop":
+        _emit_run_done(emit, run_id, code, json_path)
+    print(json.dumps({
+        "run_id": run_id, "report": str(json_path), "html": str(html_path),
+        "case": case["id"], "status": case["status"],
+        "overview": {"verdict": report["overview"]["verdict"]},
+        "summary": report["summary"], "exit_code": code,
+    }, indent=2))
     return code
 
 
@@ -329,34 +469,32 @@ def _gate(args) -> int:
     if not entry.installed:
         raise ConfigurationError(f"project {args.project} is not installed: {entry.reason}")
     cases = pairwise(registry, args.project, args.seed)
+    if getattr(args, "spend", False):
+        spenders = Catalog.of(registry).spenders
+        if not spenders:
+            raise ConfigurationError("--spend requested, but no installed provider claims spend with bip376")
+        cases = [case for case in cases if case.spend is not None]
     gaps = coverage_gaps(registry, args.project, args.seed)
     if args.dry_run:
         print(json.dumps({"project": args.project, "seed": args.seed,
                           "cases": [case.to_dict() for case in cases], "gaps": gaps}, indent=2))
         return 0
     budget = _budget_seconds(args.budget)
-    rules_path = REPO_ROOT / "findings.yaml"
-    rules = load_rules(rules_path) if rules_path.exists() else ()
+    rules = _rules()
     used = []
     for case in cases:
         used += _case_providers(case, registry, judge_ids(case, registry))
     used = list(dict.fromkeys(used))
-    checkouts = {}
-    for provider_id in used:
-        provider = registry.providers.get(provider_id)
-        name = provider.manifest.checkout if provider is not None and provider.installed else None
-        if name is not None and name not in checkouts:
-            state = inspect_checkout(config.checkouts[name], config.allow_dirty)
-            checkouts[name] = {"revision": state.revision, "dirty": state.dirty}
+    checkouts = _checkout_states(config, [
+        registry.providers[provider_id].manifest.checkout
+        for provider_id in used
+        if provider_id in registry.providers and registry.providers[provider_id].installed
+    ])
     started = _now()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
     run_dir = config.artifact_root / "v2" / run_id
-
-    def progress(event: dict) -> None:
-        print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
-
-    emit = progress if args.progress_json else None
-    backend = backend_for(args.chain or "offline", args.config)
+    emit = _progress if args.progress_json else None
+    backend = backend_for(args.chain or OFFLINE, args.config)
     pool = Pool(registry, log_dir=run_dir / "logs")
     began = time.monotonic()
     done = []
@@ -376,28 +514,29 @@ def _gate(args) -> int:
     for item, matched in zip(items, matches):
         item["rule"] = matched.rule.id if matched.rule is not None else None
     code = exit_code(matches, rules, full_run=False)
-    providers = {
-        provider_id: {"installed": registry.providers[provider_id].installed,
-                      "implementation": pool.implementations.get(provider_id),
-                      "capabilities": pool.capabilities.get(provider_id),
-                      "kit": registry.providers[provider_id].manifest.kit,
-                      "missing_roles": list(pool.missing_roles.get(provider_id, ()))}
-        for provider_id in used
-    }
-    report = build_report(run_id=run_id, mode="gate", started=started, finished=_now(),
-                          backend=backend.name, profile=None, checkouts=checkouts,
-                          providers=providers, cases=done, gaps=gaps, exit_code=code, rules=rules)
-    report["summary"]["not_run"] = not_run
+    report = build_report(
+        run_id=run_id, mode="gate", started=started, finished=_now(),
+        backend=backend.name, profile=None, checkouts=checkouts,
+        providers=_providers_section(registry, pool, used),
+        projects=_projects_section(registry, pool, used),
+        cases=done, gaps=gaps, not_run=not_run, exit_code=code, rules=rules,
+    )
     json_path, html_path = write_report(run_dir, report)
     if emit is not None:
         emit({"event": "run", "cases": len(done), "not_run": len(not_run)})
-    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
-                      "summary": report["summary"], "exit_code": code}, indent=2))
+        if args.command == "interop":
+            _emit_run_done(emit, run_id, code, json_path)
+    print(json.dumps({
+        "run_id": run_id, "report": str(json_path), "html": str(html_path),
+        "overview": {"verdict": report["overview"]["verdict"]},
+        "summary": report["summary"], "exit_code": code,
+    }, indent=2))
     return code
 
 
 def _progress(event: dict) -> None:
-    print(json.dumps(event, separators=(",", ":")), file=sys.stderr, flush=True)
+    payload = event if "ts" in event else {"ts": _now(), **event}
+    print(json.dumps(payload, separators=(",", ":")), file=sys.stderr, flush=True)
 
 
 def _checkout_states(config, names) -> dict:
@@ -462,10 +601,12 @@ def _fuzz(args) -> int:
     sample = args.regtest_sample
     if not 0.0 <= sample <= 1.0:
         raise ConfigurationError("--regtest-sample must be between 0 and 1")
-    if args.chain is not None:
+    if args.chain == REGTEST:
         if sample:
             raise ConfigurationError("--chain regtest already runs every case on regtest")
         sample = 1.0
+    elif args.chain == OFFLINE and sample:
+        raise ConfigurationError("--chain offline cannot be combined with --regtest-sample")
     registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
     rules = _rules()
     checkouts = _checkout_states(config,
@@ -500,17 +641,26 @@ def _fuzz(args) -> int:
         pool.close_all()
         backends.close()
     code = exit_code(matches_all, rules, full_run=False)
-    report = build_report(run_id=run_id, mode="fuzz", started=started, finished=_now(),
-                          backend=_backend_label(done), profile=None, checkouts=checkouts,
-                          providers=_providers_section(registry, pool, dict.fromkeys(used)),
-                          cases=done, exit_code=code, rules=rules)
-    report["fuzz"] = {"seed": args.seed, "budget": args.budget, "max_cases": args.max_cases,
-                      "regtest_sample": sample, "stopped": stopped}
+    used_unique = list(dict.fromkeys(used))
+    fuzz_meta = {"seed": args.seed, "budget": args.budget, "max_cases": args.max_cases,
+                 "regtest_sample": sample, "stopped": stopped}
+    report = build_report(
+        run_id=run_id, mode="fuzz", started=started, finished=_now(),
+        backend=_backend_label(done), profile=None, checkouts=checkouts,
+        providers=_providers_section(registry, pool, used_unique),
+        projects=_projects_section(registry, pool, used_unique),
+        cases=done, fuzz=fuzz_meta, exit_code=code, rules=rules,
+    )
     json_path, html_path = write_report(run_dir, report)
     if emit is not None:
         emit({"event": "run", "cases": len(done), "stopped": stopped})
-    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
-                      "summary": report["summary"], "exit_code": code}, indent=2))
+        if args.command == "interop":
+            _emit_run_done(emit, run_id, code, json_path)
+    print(json.dumps({
+        "run_id": run_id, "report": str(json_path), "html": str(html_path),
+        "overview": {"verdict": report["overview"]["verdict"]},
+        "summary": report["summary"], "exit_code": code,
+    }, indent=2))
     return code
 
 
@@ -539,27 +689,36 @@ def _replay(args) -> int:
     started = _now()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
     run_dir = config.artifact_root / "v2" / run_id
+    emit = _progress if getattr(args, "progress_json", False) else None
     backends = Backends(args.config)
     pool = Pool(registry, log_dir=run_dir / "logs")
     try:
-        case = run_case(spec, registry, backends.get(chain), run_dir, pool)
+        case = run_case(spec, registry, backends.get(chain), run_dir, pool, emit)
     finally:
         pool.close_all()
         backends.close()
     case["backend"] = chain
     code = exit_code(_match_case(case, rules), rules, full_run=False)
-    report = build_report(run_id=run_id, mode="replay", started=started, finished=_now(),
-                          backend=chain, profile=None, checkouts=checkouts,
-                          providers=_providers_section(registry, pool, used), cases=[case],
-                          exit_code=code, rules=rules)
-    report["replay_of"] = {"run_id": source["run_id"], "case": args.case}
+    report = build_report(
+        run_id=run_id, mode="replay", started=started, finished=_now(),
+        backend=chain, profile=None, checkouts=checkouts,
+        providers=_providers_section(registry, pool, used),
+        projects=_projects_section(registry, pool, used),
+        cases=[case], replay_of={"run_id": source["run_id"], "case": args.case},
+        exit_code=code, rules=rules,
+    )
     json_path, html_path = write_report(run_dir, report)
-    print(json.dumps({"run_id": run_id, "report": str(json_path), "html": str(html_path),
-                      "case": case["id"], "status": case["status"],
-                      "original_status": original["status"],
-                      "reproduced": (case["status"], signatures(case))
-                      == (original["status"], signatures(original)),
-                      "summary": report["summary"], "exit_code": code}, indent=2))
+    if args.command == "interop":
+        _emit_run_done(emit, run_id, code, json_path)
+    print(json.dumps({
+        "run_id": run_id, "report": str(json_path), "html": str(html_path),
+        "case": case["id"], "status": case["status"],
+        "original_status": original["status"],
+        "reproduced": (case["status"], signatures(case))
+        == (original["status"], signatures(original)),
+        "overview": {"verdict": report["overview"]["verdict"]},
+        "summary": report["summary"], "exit_code": code,
+    }, indent=2))
     return code
 
 
@@ -574,6 +733,16 @@ def _promote(args) -> int:
     print(json.dumps({"case": name, "path": str(path),
                       "spec": "shrunk" if shrunk else "original"}, indent=2))
     return 0
+
+
+def _export_finding(args) -> int:
+    source = _load_report(args.report)
+    _report_case(source, args.case)
+    print(
+        f"sp-interop: interop export-finding --format {args.format} is planned for Phase 5",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def _split_csv(values: list[str] | None) -> list[str] | None:
@@ -878,12 +1047,22 @@ def main(argv: list[str] | None = None) -> int:
         return _consumer_test(args)
     if args.command == "vectors-diff":
         return _vectors_diff(args)
-    if args.command not in ("providers", "case", "gate", "init", "compare", "fuzz", "replay",
-                            "promote"):
+    if args.command not in ("interop", "providers", "case", "gate", "init", "compare", "fuzz",
+                            "replay", "promote"):
         # Filled in by later milestones (see docs/interop-v2-design.md).
         print(f"sp-interop: {args.command}: not implemented in this milestone", file=sys.stderr)
         return 2
     try:
+        if args.command == "interop":
+            handlers = {
+                "gate": _gate,
+                "run": _case_run,
+                "replay": _replay,
+                "promote": _promote,
+                "fuzz": _fuzz,
+                "export-finding": _export_finding,
+            }
+            return handlers[args.interop_command](args)
         if args.command == "case":
             return _case_run(args)
         if args.command == "gate":
