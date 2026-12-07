@@ -25,7 +25,7 @@ class BuildError(InteropError):
 
 
 def _embit(path: Path) -> tuple[CommandPlan, ...]:
-    # Editable, so preflight sees embit imported from its checkout.
+    # Editable, so the embit shim imports embit from its checkout.
     return (CommandPlan("embit-install", (sys.executable, "-m", "pip", "install", "-q", "-e", "."), path),)
 
 

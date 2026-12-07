@@ -59,6 +59,13 @@ machine with both devices built.
    checks the old revision out into a temporary directory without building it, so it
    does not work for devices.
 
+The pytest suite has device tests too (Coldcard and Jade providers driven through real
+firmware, about 30 s). They skip by default:
+
+```sh
+SP_INTEROP_DEVICES=1 pytest -q -m device tests
+```
+
 The desktop app runs the same flows: tick Coldcard and Jade in the Vectors view, or pick
 them as signers in Interop, Custom chain.
 

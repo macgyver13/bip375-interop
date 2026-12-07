@@ -96,5 +96,8 @@ Every refactor, CLI command, provider shim, and UI screen must adhere to these s
 - TODO: pinned cases still pay pubkey-only `recipient-a` / `recipient-b`, so their receiver
   checks are `n/a`.
 - TODO: the hop engine plans rounds through the `Scenario` model and `suites`
-  (`legacy.py`), which still carry `musig2-sp` / `frost-sp` suite names and the worker
-  protocol's `musig2_sp` capability.
+  (`legacy.py`), and the device worker protocol still carries a `musig2_sp` capability
+  (`core/worker.py`, `adapters/signer_worker.py`).
+- TODO: `--config baseline/interop.yaml init --kit` fails ("not in this profile:
+  bip375-reference"): the baseline profile has no `bip375-reference` checkout, so
+  `images/Dockerfile`'s kit build fails too.

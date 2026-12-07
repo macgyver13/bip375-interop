@@ -33,8 +33,8 @@ sp-interop projects status           # installed providers, revisions, stale bui
 pytest -q
 ```
 
-`sp-interop init --kit` fetches and builds the baseline kit (bip375-reference, btclib,
-spdk, tx-verify) at the revisions pinned in `baseline/interop.lock`.
+`sp-interop --config PROFILE init --kit` fetches and builds the kit (bip375-reference,
+btclib, spdk, tx-verify) at the commits pinned in that profile's `interop.lock`.
 
 Per-project prerequisites (`sp-interop projects build ID` builds most of them):
 

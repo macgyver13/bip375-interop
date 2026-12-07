@@ -25,7 +25,7 @@ def read_lock(path: Path) -> dict[str, str]:
 
 
 def write_lock(path: Path, pins: dict[str, str]) -> None:
-    header = "# Commit id of every checkout the expectations apply to. Written by `pin`.\n"
+    header = "# Commit id of every checkout this profile pins.\n"
     path.write_text(header + yaml.safe_dump({"checkouts": dict(sorted(pins.items()))}))
 
 
