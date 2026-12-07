@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.config import load_config
-from bip375_interop.models import HarnessConfig
+from sp_interop.core.config import load_config
+from sp_interop.core.models import HarnessConfig
 from sp_interop.contract import ProviderClient
 from sp_interop.manifest import Registry
 from sp_interop.providers._judge import judge

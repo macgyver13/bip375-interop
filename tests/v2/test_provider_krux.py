@@ -2,8 +2,8 @@ import base64
 
 import pytest
 
-from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
+from sp_interop.core.test_seeds import mnemonic_for
 from sp_interop.commitment import commitment
 from sp_interop.contract import ProviderRejected
 from sp_interop.providers.krux import FALLBACK_LOCKTIME, combine

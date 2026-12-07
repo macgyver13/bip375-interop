@@ -1,8 +1,8 @@
-from bip375_interop.coordinator import prepare_manifest
-from bip375_interop.engine import Round
-from bip375_interop.suites import scenario_rounds
 from sp_interop import legacy
 from sp_interop.case import CaseSpec
+from sp_interop.coordination import build_manifest
+from sp_interop.core.suites import Round, scenario_rounds
+from sp_interop.prevouts import OfflineBackend
 from sp_interop.wallets import input_key, input_script
 
 TWO_SIGNERS = """
@@ -22,9 +22,9 @@ outputs:
 """
 
 
-def test_input_scripts_match_prepare_manifest():
+def test_input_scripts_match_manifest_and_derivation_paths():
     spec = CaseSpec.from_yaml(TWO_SIGNERS)
-    _, manifest = prepare_manifest(legacy.scenario(spec))
+    manifest = build_manifest(spec, OfflineBackend().fund(spec))
     assert [item["script_pubkey_hex"] for item in manifest["inputs"]] == [
         input_script("test-a", "p2wpkh", 0).hex(),
         input_script("test-b", "p2tr-keypath", 1).hex(),
@@ -34,6 +34,9 @@ def test_input_scripts_match_prepare_manifest():
     assert origin["pubkey_hex"] == key.pubkey.hex()
     assert origin["master_fingerprint_hex"] == key.fingerprint.hex()
     assert origin["path"] == list(key.path)
+    assert key.path == (84 | 0x80000000, 1 | 0x80000000, 0 | 0x80000000, 0, 0)
+    taproot_key = input_key("test-b", "p2tr-keypath", 1)
+    assert taproot_key.path == (86 | 0x80000000, 1 | 0x80000000, 0 | 0x80000000, 0, 1)
 
 
 def test_two_participant_per_input_rounds():

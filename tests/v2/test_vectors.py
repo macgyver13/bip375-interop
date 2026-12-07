@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
+from sp_interop.core.test_seeds import mnemonic_for
 from sp_interop import cli, vectors
 from sp_interop.contract import Result
 from sp_interop.report import VECTOR_MATRIX_SCHEMA, validate_vector_matrix

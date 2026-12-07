@@ -2,7 +2,7 @@ import base64
 import json
 from pathlib import Path
 
-from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
+from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
 from sp_interop.commitment import commitment
 
 _VECTORS = Path("/Users/macgyver/src/bips/bip-0375/bip375_test_vectors.json")

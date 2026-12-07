@@ -5,9 +5,9 @@ import subprocess
 
 import pytest
 
-from bip375_interop.checkouts import inspect_checkout
-from bip375_interop.errors import CheckoutError
-from bip375_interop.models import Checkout
+from sp_interop.core.checkouts import inspect_checkout
+from sp_interop.core.errors import CheckoutError
+from sp_interop.core.models import Checkout
 
 
 def test_unborn_checkout_is_development_only(tmp_path: Path):
@@ -293,7 +293,7 @@ def test_caravan_lock_rewrite_is_a_known_byproduct(tmp_path: Path):
 
 
 def test_git_warnings_on_stderr_do_not_reach_the_revision(tmp_path: Path, monkeypatch):
-    from bip375_interop import checkouts
+    from sp_interop.core import checkouts
 
     real_run = subprocess.run
 

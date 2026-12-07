@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.config import load_config, read_lock, write_lock
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.config import load_config, read_lock, write_lock
+from sp_interop.core.errors import ConfigurationError
 
 
 def _config(tmp_path: Path, body: str) -> Path:

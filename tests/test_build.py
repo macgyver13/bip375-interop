@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.adapters import CaravanAdapter
-from bip375_interop.build import BuildError, build, plan_builds
-from bip375_interop.models import Checkout, HarnessConfig
+from sp_interop.adapters import CaravanAdapter
+from sp_interop.core.build import BuildError, build, plan_builds
+from sp_interop.core.models import Checkout, HarnessConfig
 
 
 def _config(tmp_path: Path, *names: str) -> HarnessConfig:
@@ -18,10 +18,13 @@ def _config(tmp_path: Path, *names: str) -> HarnessConfig:
     return HarnessConfig(tmp_path / "artifacts", checkouts)
 
 
-def test_silent_pay_and_embit_have_build_steps(tmp_path: Path):
-    plans = dict(plan_builds(_config(tmp_path, "silent-pay", "embit")))
+def test_spdk_and_embit_have_build_steps(tmp_path: Path):
+    config = _config(tmp_path, "spdk", "embit")
+    (config.checkouts["spdk"].path / "psbt").mkdir()
+    (config.checkouts["spdk"].path / "psbt" / "Cargo.toml").touch()
+    plans = dict(plan_builds(config))
 
-    assert plans["silent-pay"][0].argv[:7] == ("cargo", "build", "--release", "--locked", "-p", "sp-demo", "--bin")
+    assert plans["spdk"][0].argv[:3] == ("cargo", "build", "--release")
     assert plans["embit"][0].argv[1:] == ("-m", "pip", "install", "-q", "-e", ".")
 
 
@@ -45,14 +48,17 @@ def test_caravan_installs_rather_than_ci(tmp_path: Path):
 
 
 def test_build_stops_at_the_first_failing_step(tmp_path: Path):
+    config = _config(tmp_path, "spdk", "embit")
+    (config.checkouts["spdk"].path / "psbt").mkdir()
+    (config.checkouts["spdk"].path / "psbt" / "Cargo.toml").touch()
     calls = []
 
     def runner(argv, **_kwargs):
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 1 if argv[0] == "cargo" else 0, "out\n", "boom\n")
 
-    with pytest.raises(BuildError, match="sp-demo-build failed") as error:
-        build(_config(tmp_path, "silent-pay", "embit"), runner=runner)
+    with pytest.raises(BuildError, match="spdk-cli-build failed") as error:
+        build(config, runner=runner)
 
     assert "boom" in str(error.value)
     assert calls[0][0] == "cargo" and len(calls) == 1
@@ -60,7 +66,7 @@ def test_build_stops_at_the_first_failing_step(tmp_path: Path):
 
 def test_a_step_sees_pwd_as_its_working_directory(tmp_path: Path):
     # make's $(PWD) (coldcard's unix/Makefile) comes from the environment, not the cwd.
-    from bip375_interop.adapters.base import CommandPlan, execute_plan
+    from sp_interop.adapters.base import CommandPlan, execute_plan
 
     # Not sh: it resets a stale PWD itself, where make does not.
     argv = (sys.executable, "-c", "import os; print(os.environ['PWD'], end='')")

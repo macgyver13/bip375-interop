@@ -2,7 +2,7 @@ import base64
 
 import pytest
 
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.core.test_seeds import mnemonic_for
 from sp_interop.commitment import commitment
 from sp_interop.recipients import recipient
 

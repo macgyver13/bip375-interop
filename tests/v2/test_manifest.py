@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.errors import ConfigurationError
-from bip375_interop.models import Checkout, HarnessConfig
+from sp_interop.core.errors import ConfigurationError
+from sp_interop.core.models import Checkout, HarnessConfig
 from sp_interop.manifest import ProviderManifest, Registry, missing_roles, rust_target
 from sp_interop.roles import Role
 

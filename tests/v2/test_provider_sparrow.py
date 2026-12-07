@@ -1,6 +1,6 @@
 import base64
 
-from bip375_interop.psbt_maps import parse_psbt
+from sp_interop.core.psbt_maps import parse_psbt
 from sp_interop.case import CaseSpec
 from sp_interop.coordination import build_manifest
 from sp_interop.prevouts import OfflineBackend

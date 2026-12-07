@@ -9,13 +9,13 @@ import pytest
 from embit import bip32, bip39
 from embit.hashes import hash160
 
-from bip375_interop.adapters.caravan import (
+from sp_interop.adapters.caravan import (
     CaravanCoordinatorAdapter,
     CaravanCoordinatorError,
 )
-from bip375_interop.adapters.spdk import spdk_cli_binary
-from bip375_interop.psbt_maps import parse_psbt
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.adapters.spdk import spdk_cli_binary
+from sp_interop.core.psbt_maps import parse_psbt
+from sp_interop.core.test_seeds import mnemonic_for
 
 BASELINE_CHECKOUT = Path("/Users/macgyver/src/caravan")
 
@@ -112,4 +112,4 @@ def test_declared_wallet_lifecycle(tmp_path: Path, input_type: str, root_path: b
     if not (BASELINE_CHECKOUT / "packages/caravan-psbt/dist/index.js").is_file():
         pytest.skip("Caravan dist not built")
     adapter = CaravanCoordinatorAdapter(BASELINE_CHECKOUT)
-    assert_wallet_lifecycle(adapter, tmp_path, input_type, root_path)
+    assert_wallet_lifecycle(adapter, tmp_path, input_type, root_path, allows_reresolve=True)

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.adapters import BitSagaAdapter, ColdcardAdapter, JadeAdapter, SeedSignerAdapter
-from bip375_interop.suites import KeyArchitecture, SuiteName
+from sp_interop.adapters import ColdcardAdapter, JadeAdapter, SeedSignerAdapter
+from sp_interop.core.suites import SuiteName
 
 
 class RecordingRunner:
@@ -33,13 +33,10 @@ def _jade_checkout(root: Path) -> Path:
     return root
 
 
-def _seedsigner_checkout(root: Path, *, musig2: bool) -> Path:
+def _seedsigner_checkout(root: Path) -> Path:
     _touch(root, "pyproject.toml")
     _touch(root, "tests/test_silent_payments.py")
     (root / "src/seedsigner").mkdir(parents=True)
-    if musig2:
-        _touch(root, "tests/test_musig2_sp.py")
-        _touch(root, "tests/test_flows_musig2.py")
     return root
 
 
@@ -47,36 +44,21 @@ def _coldcard_checkout(root: Path) -> Path:
     _touch(root, "unix/Makefile")
     _touch(root, "testing/run_sim_tests.py")
     _touch(root, "testing/test_silentpayments.py")
-    _touch(root, "testing/test_musig2_silentpayments.py")
     _touch(root, "testing/test_bip375_vectors.py")
     _touch(root, "testing/test_bip352_vectors.py")
-    _touch(root, "testing/test_musig2_sp_signers.py")
     _touch(root, "ENV/bin/python")
     (root / "external" / "ckcc-protocol").mkdir(parents=True)
     return root
 
 
-def test_capabilities_distinguish_plain_bip375_from_musig2_sp(tmp_path: Path) -> None:
+def test_capabilities_declare_bip375(tmp_path: Path) -> None:
     jade = JadeAdapter(_jade_checkout(tmp_path / "jade"))
-    upstream = SeedSignerAdapter(
-        _seedsigner_checkout(tmp_path / "seedsigner", musig2=False)
-    )
-    bitsaga = BitSagaAdapter(
-        _seedsigner_checkout(tmp_path / "bitsaga", musig2=True)
-    )
+    upstream = SeedSignerAdapter(_seedsigner_checkout(tmp_path / "seedsigner"))
+    coldcard = ColdcardAdapter(_coldcard_checkout(tmp_path / "coldcard"))
 
     assert jade.capabilities.supports(SuiteName.BIP375)
-    assert jade.capabilities.supports(SuiteName.MUSIG2_SP)
     assert upstream.capabilities.supports(SuiteName.BIP375)
-    assert not upstream.capabilities.supports(SuiteName.MUSIG2_SP)
-    assert bitsaga.capabilities.supports(SuiteName.BIP375)
-    assert bitsaga.capabilities.supports(SuiteName.MUSIG2_SP)
-    assert jade.capabilities.musig2_key_architectures == {
-        KeyArchitecture.AGGREGATE_THEN_DERIVE
-    }
-    assert bitsaga.capabilities.musig2_key_architectures == {
-        KeyArchitecture.AGGREGATE_THEN_DERIVE
-    }
+    assert coldcard.capabilities.supports(SuiteName.BIP375)
 
 
 def test_jade_plans_native_qemu_worker_and_tcp_test(tmp_path: Path) -> None:
@@ -98,7 +80,7 @@ def test_jade_plans_native_qemu_worker_and_tcp_test(tmp_path: Path) -> None:
         "python-test",
         "-u",
         "-m",
-        "bip375_interop.jade_worker",
+        "sp_interop.adapters.jade_worker",
     )
     assert worker.env["BIP375_JADE_CHECKOUT"] == str(adapter.firmware_dir)
     assert "BIP375_JADE_DOCKER" not in worker.env
@@ -113,15 +95,15 @@ def test_coldcard_plans_persistent_native_simulator_worker(tmp_path: Path) -> No
         str(adapter.firmware_dir / "ENV" / "bin" / "python"),
         "-u",
         "-m",
-        "bip375_interop.coldcard_psbt_worker",
+        "sp_interop.adapters.coldcard_psbt_worker",
     )
     assert worker.env["BIP375_COLDCARD_CHECKOUT"] == str(adapter.firmware_dir)
     assert worker.env["BIP375_COLDCARD_PYTHON"] == str(adapter.firmware_dir / "ENV" / "bin" / "python")
 
 
-def test_seedsigner_plans_only_upstream_plain_bip375_worker(tmp_path: Path) -> None:
+def test_seedsigner_plans_plain_bip375_worker(tmp_path: Path) -> None:
     adapter = SeedSignerAdapter(
-        _seedsigner_checkout(tmp_path / "seedsigner", musig2=False),
+        _seedsigner_checkout(tmp_path / "seedsigner"),
         python_executable="python-test",
     )
 
@@ -143,7 +125,7 @@ def test_seedsigner_plans_only_upstream_plain_bip375_worker(tmp_path: Path) -> N
         "python-test",
         "-u",
         "-m",
-        "bip375_interop.signer_worker",
+        "sp_interop.adapters.signer_worker",
         "--backend",
         "seedsigner",
     )
@@ -151,25 +133,9 @@ def test_seedsigner_plans_only_upstream_plain_bip375_worker(tmp_path: Path) -> N
     assert worker.env["WORKER_CASE"] == "plain"
 
 
-def test_bitsaga_plans_plain_and_musig2_workers(tmp_path: Path) -> None:
-    adapter = BitSagaAdapter(
-        _seedsigner_checkout(tmp_path / "bitsaga", musig2=True),
-        python_executable="python-test",
-    )
-
-    plan = adapter.plan_test(tmp_path / "artifacts")
-
-    assert plan.argv[-3:] == (
-        "tests/test_silent_payments.py",
-        "tests/test_musig2_sp.py",
-        "tests/test_flows_musig2.py",
-    )
-    assert adapter.plan_worker().argv[-2:] == ("--backend", "bitsaga")
-
-
 def test_runner_is_injected_and_receives_checkout_and_environment(tmp_path: Path) -> None:
     runner = RecordingRunner()
-    checkout = _seedsigner_checkout(tmp_path / "seedsigner", musig2=False)
+    checkout = _seedsigner_checkout(tmp_path / "seedsigner")
     adapter = SeedSignerAdapter(checkout, runner=runner)
     plan = adapter.plan_test(tmp_path / "artifacts", {"HARNESS_RUN": "unit"})
 
@@ -206,6 +172,6 @@ def test_jade_plans_its_build_before_the_flash_image_exists(tmp_path: Path) -> N
 
 
 def test_seedsigner_install_keeps_the_harness_embit(tmp_path: Path) -> None:
-    adapter = SeedSignerAdapter(_seedsigner_checkout(tmp_path / "ss", musig2=False))
+    adapter = SeedSignerAdapter(_seedsigner_checkout(tmp_path / "ss"))
 
     assert "--no-deps" in adapter.plan_build()[0].argv

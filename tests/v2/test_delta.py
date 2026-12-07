@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.config import write_lock
-from bip375_interop.models import Checkout, HarnessConfig
-from bip375_interop.stamp import Source, record
+from sp_interop.core.config import write_lock
+from sp_interop.core.models import Checkout, HarnessConfig
+from sp_interop.core.stamp import Source, record
 from sp_interop import delta as delta_module
 from sp_interop.delta import delta
 from sp_interop.manifest import ProviderEntry, ProviderManifest, Registry

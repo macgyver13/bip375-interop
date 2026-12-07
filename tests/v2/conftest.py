@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parents[2]
 def registry():
     """The repo's provider registry under the local interop.yaml."""
 
-    from bip375_interop.config import load_config
+    from sp_interop.core.config import load_config
     from sp_interop.manifest import Registry
 
     config = REPO / "interop.yaml"

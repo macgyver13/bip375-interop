@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 from sp_interop.case import CaseSpec
 
 PINNED_ID = "c-bc82b9bbe5"

@@ -1,8 +1,8 @@
 import base64
 import json
 
-from bip375_interop.signer_worker import SeedSignerWorker
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.adapters.signer_worker import SeedSignerWorker
+from sp_interop.core.test_seeds import mnemonic_for
 from sp_interop.commitment import commitment
 from sp_interop.contract import _answer, request
 from sp_interop.providers.seedsigner import SeedSignerProvider

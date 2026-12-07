@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.models import Checkout, HarnessConfig
-from bip375_interop.stamp import Source, record
+from sp_interop.core.models import Checkout, HarnessConfig
+from sp_interop.core.stamp import Source, record
 from sp_interop import source
 from sp_interop.manifest import ProviderEntry, ProviderManifest, Registry
 
@@ -128,7 +128,7 @@ def test_coordinator_edit_makes_spdk_stale(repo, cargo_target, pinned_spdk):
 def test_missing_stamp_is_unknown_not_guessed(repo, cargo_target, pinned_spdk):
     result = _entry_source(_registry(repo, "spdk", None), "spdk")
     assert result["stale"] is None
-    assert result["stale_reason"] == ("built outside the harness; run `bip375-interop build spdk` "
+    assert result["stale_reason"] == ("built outside the harness; run `sp-interop build spdk` "
                                       "to track it")
 
 

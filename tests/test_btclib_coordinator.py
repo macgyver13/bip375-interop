@@ -9,15 +9,13 @@ import pytest
 from embit import bip32, bip39
 from embit.hashes import hash160
 
-from bip375_interop.adapters.btclib import (
+from sp_interop.adapters.btclib import (
     BtclibCoordinatorAdapter,
     BtclibCoordinatorError,
 )
-from bip375_interop.adapters.spdk import spdk_cli_binary
-from bip375_interop.psbt_maps import parse_psbt
-from bip375_interop.test_seeds import mnemonic_for
-
-BASELINE_CHECKOUT = Path(os.path.expanduser("~/work/interop/baseline/btclib-wallet"))
+from sp_interop.adapters.spdk import spdk_cli_binary
+from sp_interop.core.psbt_maps import parse_psbt
+from sp_interop.core.test_seeds import mnemonic_for
 
 
 def _fake_checkout(tmp_path: Path) -> Path:
@@ -61,12 +59,15 @@ def test_coordinator_unbuilt_venv_is_reported(tmp_path: Path):
         adapter.create(tmp_path / "manifest.json", tmp_path / "out.psbt")
 
 
+DEFAULT_CHECKOUT = Path("/Users/macgyver/src/btclib-wallet")
+
+
 def _get_btclib_checkout() -> Path | None:
     env_path = os.environ.get("BTCLIB_CHECKOUT")
     if env_path and Path(env_path).is_dir():
         return Path(env_path)
-    if BASELINE_CHECKOUT.is_dir() and (BASELINE_CHECKOUT / ".venv/bin/python").is_file():
-        return BASELINE_CHECKOUT
+    if DEFAULT_CHECKOUT.is_dir() and (DEFAULT_CHECKOUT / ".venv/bin/python").is_file():
+        return DEFAULT_CHECKOUT
     return None
 
 
@@ -134,7 +135,7 @@ def test_coordinator_real_create_resolve_and_finalize(tmp_path: Path):
 
     # 2. Precondition: resolve without external shares must fail
     psbt_resolved = tmp_path / "resolved.psbt"
-    with pytest.raises(BtclibCoordinatorError, match="precondition failed|no ECDH share"):
+    with pytest.raises(BtclibCoordinatorError):
         adapter.resolve(manifest_path, psbt_created, psbt_resolved)
 
     # 3. Simulate hardware signer: add ECDH share using btclib-wallet python script

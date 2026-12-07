@@ -1,17 +1,13 @@
 import hashlib
-import json
 import shutil
 import subprocess
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from bip375_interop import cli
-from bip375_interop.comparison import compare_checkouts
-from bip375_interop.config import write_lock
-from bip375_interop.errors import ConfigurationError, InteropError
-from bip375_interop.models import Checkout, HarnessConfig
+from sp_interop.core.comparison import compare_checkouts
+from sp_interop.core.config import write_lock
+from sp_interop.core.errors import ConfigurationError
+from sp_interop.core.models import Checkout, HarnessConfig
 
 
 def git(path, *args):
@@ -264,119 +260,3 @@ def test_jj_compares_working_revision_not_git_head(tmp_path):
     assert not row["dirty"]
     assert row["diff_sha256"] is None
     assert row["uncommitted_files"] == []
-
-
-def test_compare_cli_dirty_and_missing_lock(tmp_path, repo, capsys):
-    base = git(repo, "rev-parse", "HEAD")
-    config = tmp_path / "interop.yaml"
-    config.write_text(f"checkouts:\n  live: {{path: {repo}, revision: ignored-pin}}\n")
-    lock = tmp_path / "baseline.lock"
-    write_lock(lock, {"live": base})
-    (repo / "file").write_text("dirty")
-    args = ["--config", str(config), "compare", "--baseline-lock", str(lock)]
-    assert cli.main(args) == 0
-    assert json.loads(capsys.readouterr().out)["checkouts"][0]["dirty"]
-    lock.unlink()
-    assert cli.main(args) == 2
-    assert "baseline lock" in capsys.readouterr().err
-
-
-def mock_check(monkeypatch, tmp_path):
-    config_path = tmp_path / "interop.yaml"
-    config_path.write_text(f"artifact_root: {tmp_path / 'artifacts'}\n")
-    scenario = SimpleNamespace(name="case", validators=())
-    entry = SimpleNamespace(scenario=scenario, path=tmp_path / "case.yaml",
-                            runnable_generated=True, reason=None)
-    monkeypatch.setattr(cli, "discover", lambda _: [entry])
-    monkeypatch.setattr(cli, "select", lambda *args: [entry])
-    monkeypatch.setattr(cli, "changed_files", lambda *args: ())
-    monkeypatch.setattr(cli, "run_preflight", lambda *args: [])
-    def run(*args, **kwargs):
-        return tmp_path / "final.psbt", tmp_path / "case.json", 1
-    monkeypatch.setattr(cli, "_run_generated_scenario", run)
-    monkeypatch.setattr(cli, "case_result_for_run", lambda *args, **kwargs: cli.CaseResult("case", "passed"))
-    return ["--config", str(config_path), "check"]
-
-
-def test_check_persists_pre_test_snapshot(monkeypatch, tmp_path, repo, capsys):
-    args = mock_check(monkeypatch, tmp_path)
-    base = git(repo, "rev-parse", "HEAD")
-    lock = tmp_path / "baseline.lock"
-    write_lock(lock, {"live": base})
-    config = HarnessConfig(tmp_path / "artifacts", {"live": Checkout("live", repo)})
-    monkeypatch.setattr(cli, "load_config", lambda _: config)
-    def run(*args, **kwargs):
-        commit(repo, "changed during test", "test side effect")
-        return tmp_path / "final.psbt", tmp_path / "case.json", 1
-    monkeypatch.setattr(cli, "_run_generated_scenario", run)
-    assert cli.main([*args, "--baseline-lock", str(lock), "--progress-json"]) == 0
-    output = capsys.readouterr()
-    summary = json.loads(output.out)
-    events = [json.loads(line) for line in output.err.splitlines()]
-    assert [event["stage"] for event in events] == ["baseline-comparison", "preflight", "case-start", "case-done"]
-    assert events[0]["comparison"] == summary["baseline_comparison"]
-    saved = json.loads(Path(summary["manifest"]).read_text())
-    assert saved["baseline_comparison"] == summary["baseline_comparison"]
-    assert saved["baseline_comparison"]["checkouts"][0]["revision"] == base
-    assert git(repo, "rev-parse", "HEAD") != base
-
-
-def test_dry_run_snapshot_and_no_flag_behavior(monkeypatch, tmp_path, capsys):
-    args = mock_check(monkeypatch, tmp_path)
-    lock = tmp_path / "baseline.lock"
-    write_lock(lock, {})
-    assert cli.main([*args, "--dry-run", "--baseline-lock", str(lock)]) == 0
-    output = capsys.readouterr()
-    payload = json.loads(output.out)
-    assert output.err == ""
-    assert payload["baseline_comparison"]["checkouts"] == []
-    assert cli.main([*args, "--dry-run"]) == 0
-    without = json.loads(capsys.readouterr().out)
-    assert "baseline_comparison" not in without
-    assert without["cases"] == payload["cases"]
-    assert cli.main(args) == 0
-    summary = json.loads(capsys.readouterr().out)
-    assert "baseline_comparison" not in summary
-    assert "baseline_comparison" not in json.loads(Path(summary["manifest"]).read_text())
-
-
-def test_comparison_does_not_bypass_preflight(monkeypatch, tmp_path, capsys):
-    args = mock_check(monkeypatch, tmp_path)
-    lock = tmp_path / "baseline.lock"
-    write_lock(lock, {})
-    def reject(*args):
-        raise InteropError("strict preflight rejected checkout")
-    monkeypatch.setattr(cli, "run_preflight", reject)
-    assert cli.main([*args, "--baseline-lock", str(lock), "--progress-json"]) == 2
-    output = capsys.readouterr()
-    assert output.out == ""
-    lines = output.err.splitlines()
-    assert json.loads(lines[0]) == {
-        "stage": "baseline-comparison",
-        "comparison": compare_checkouts(HarnessConfig(tmp_path, {}), lock),
-    }
-    assert json.loads(lines[1])["stage"] == "preflight"
-    assert "strict preflight" in lines[2]
-    assert not (tmp_path / "artifacts").exists()
-
-
-def test_dry_run_emits_comparison_only_with_progress_flag(monkeypatch, tmp_path, capsys):
-    args = mock_check(monkeypatch, tmp_path)
-    lock = tmp_path / "baseline.lock"
-    write_lock(lock, {})
-    assert cli.main([*args, "--dry-run", "--baseline-lock", str(lock), "--progress-json"]) == 0
-    output = capsys.readouterr()
-    payload = json.loads(output.out)
-    assert json.loads(output.err) == {
-        "stage": "baseline-comparison", "comparison": payload["baseline_comparison"],
-    }
-
-
-def test_check_missing_baseline_aborts_before_tests(monkeypatch, tmp_path, capsys):
-    args = mock_check(monkeypatch, tmp_path)
-    def unexpected(*args):
-        pytest.fail("preflight must not run when baseline is missing")
-    monkeypatch.setattr(cli, "run_preflight", unexpected)
-    assert cli.main([*args, "--baseline-lock", str(tmp_path / "missing.lock")]) == 2
-    assert "baseline lock" in capsys.readouterr().err
-    assert not (tmp_path / "artifacts").exists()

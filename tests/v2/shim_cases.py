@@ -50,7 +50,7 @@ def btclib_send(client, recipients):
 
     import base64
 
-    from bip375_interop.test_seeds import mnemonic_for
+    from sp_interop.core.test_seeds import mnemonic_for
     from sp_interop.commitment import commitment
 
     assert client.call("reset", {"mnemonic": mnemonic_for("test-a"), "network": "regtest"}).ok

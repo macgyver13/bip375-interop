@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.models import HarnessConfig
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.models import HarnessConfig
+from sp_interop.core.errors import ConfigurationError
 from sp_interop import hops
 from sp_interop.case import CaseSpec
 from sp_interop.hops import _CaseRun, plan, run_case
@@ -286,8 +286,8 @@ def test_coordinator_hops_ask_for_keyless_resolution(tmp_path):
 
 
 def test_global_share_is_allowed_while_contributing_for_a_coordinator_resolver():
-    from bip375_interop.engine import _addition_allowed
-    from bip375_interop.psbt_maps import DiffSummary, FieldChange
+    from sp_interop.core.invariants import _addition_allowed
+    from sp_interop.core.psbt_maps import DiffSummary, FieldChange
     from sp_interop import legacy
     from sp_interop.case import CaseSpec
 
@@ -300,7 +300,7 @@ def test_global_share_is_allowed_while_contributing_for_a_coordinator_resolver()
 
 
 def test_pruned_fields_of_a_finalized_input_are_restored():
-    from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
+    from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, parse_psbt
     from sp_interop.hops import restore_pruned_final_inputs
 
     globals_ = PsbtMap((PsbtEntry(b"\xfb", (2).to_bytes(4, "little")), PsbtEntry(b"\x02", b"\x02\x00\x00\x00"),

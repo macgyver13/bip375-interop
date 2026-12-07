@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.errors import InteropError
-from bip375_interop.stamp import Source, judge, record, snapshot, spdk_locked_revisions, stamp_path
+from sp_interop.core.errors import InteropError
+from sp_interop.core.stamp import Source, judge, record, snapshot, spdk_locked_revisions, stamp_path
 
 
 def _git(path: Path, *args: str) -> None:
@@ -111,7 +111,7 @@ def test_no_stamp_is_unknown_with_a_pointer_to_the_harness(tmp_path, out):
     artifact = out / "tool"
     artifact.write_bytes(b"binary")
     assert judge(artifact, "spdk", {"crate": Source(repo)}) == (
-        None, "built outside the harness; run `bip375-interop build spdk` to track it")
+        None, "built outside the harness; run `sp-interop build spdk` to track it")
 
 
 def test_stamp_with_a_different_source_layout_is_stale(tmp_path, out):
@@ -164,8 +164,8 @@ def test_spdk_locked_revisions_reads_the_lock(tmp_path):
 
 
 def test_build_writes_the_stamp_for_a_device_image(tmp_path):
-    from bip375_interop.build import _record_stamps
-    from bip375_interop.models import Checkout as CheckoutConfig, HarnessConfig
+    from sp_interop.core.build import _record_stamps
+    from sp_interop.core.models import Checkout as CheckoutConfig, HarnessConfig
 
     repo = _repo(tmp_path / "coldcard", {"lib.c": "one"})
     image = repo / "unix" / "coldcard-mpy"

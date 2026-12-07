@@ -1,7 +1,7 @@
 import pytest
 
-from bip375_interop.errors import ConfigurationError
-from bip375_interop.verification import recipient_keys
+from sp_interop.core.errors import ConfigurationError
+from sp_interop.core.invariants import recipient_keys
 from sp_interop.recipients import known_recipient_ids, labeled_spend_pk, recipient, sp_info
 
 

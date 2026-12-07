@@ -37,7 +37,7 @@ def _repo(tmp_path):
 
 
 def _registry(tmp_path):
-    from bip375_interop.config import load_config
+    from sp_interop.core.config import load_config
 
     return Registry.load(tmp_path, load_config(tmp_path / "interop.yaml"))
 

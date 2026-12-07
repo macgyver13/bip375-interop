@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.errors import CapabilityError
-from bip375_interop.worker import WorkerClient, WorkerProtocolError
+from sp_interop.core.errors import CapabilityError
+from sp_interop.core.worker import WorkerClient, WorkerProtocolError
 
 
 def test_persistent_worker_round_trip(tmp_path: Path):
@@ -110,7 +110,7 @@ def test_failed_stderr_thread_start_reaps_worker(tmp_path: Path, monkeypatch):
         def start(self):
             raise RuntimeError("thread failed to start")
 
-    monkeypatch.setattr("bip375_interop.worker.threading.Thread", FailedThread)
+    monkeypatch.setattr("sp_interop.core.worker.threading.Thread", FailedThread)
     processes = []
 
     def spawn(*args, **kwargs):

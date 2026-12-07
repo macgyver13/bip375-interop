@@ -4,7 +4,7 @@ import base64
 import subprocess
 from pathlib import Path
 
-from bip375_interop.jade_worker import JadeWorker
+from sp_interop.adapters.jade_worker import JadeWorker
 
 
 class FakeQemu:
@@ -80,7 +80,11 @@ def test_jade_worker_keeps_one_seeded_connection_and_maps_regtest() -> None:
     assert jade.disconnected
 
 
-def test_jade_worker_registers_descriptor_once_for_musig2_sp() -> None:
+def test_jade_worker_rejects_musig2_sp() -> None:
+    import pytest
+
+    from sp_interop.adapters.signer_worker import WorkerRequestError
+
     jade = FakeJade()
     worker = JadeWorker(
         environ={"BIP375_JADE_ENDPOINT": "tcp:127.0.0.1:30121"},
@@ -90,20 +94,11 @@ def test_jade_worker_registers_descriptor_once_for_musig2_sp() -> None:
         "suite": "musig2-sp",
         "mnemonic": "published test mnemonic",
         "network": "regtest",
-        "descriptor": "tr(musig(...)/<0;1>/*)",
-        "psbt": base64.b64encode(b"psbt\xfffixture").decode(),
+        "psbt": base64.b64encode(b"psbt\xfffixed").decode(),
     }
 
-    worker.process(request)
-    worker.process(request)
-
-    assert jade.registered_descriptors == [
-        ("localtest", "bip375-interop", "tr(musig(...)/<0;1>/*)", {}),
-    ]
-    assert jade.calls == [
-        ("localtest", b"psbt\xfffixture"),
-        ("localtest", b"psbt\xfffixture"),
-    ]
+    with pytest.raises(WorkerRequestError, match="BIP-375"):
+        worker.process(request)
 
 
 def test_jade_worker_signs_signet_as_testnet() -> None:
@@ -113,18 +108,14 @@ def test_jade_worker_signs_signet_as_testnet() -> None:
         api_factory=lambda **_kwargs: jade,
     )
     request = {
-        "suite": "musig2-sp",
+        "suite": "bip375",
         "mnemonic": "published test mnemonic",
         "network": "signet",
-        "descriptor": "tr(musig(...))",
         "psbt": base64.b64encode(b"psbt\xfffixture").decode(),
     }
 
     worker.process(request)
 
-    assert jade.registered_descriptors == [
-        ("testnet", "bip375-interop", "tr(musig(...))", {}),
-    ]
     assert jade.calls == [("testnet", b"psbt\xfffixture")]
 
 
@@ -212,7 +203,7 @@ def test_jade_worker_redirects_qemu_io_to_instance_dir(tmp_path: Path) -> None:
 
 
 def test_qemu_is_found_under_idf_tools_path(tmp_path, monkeypatch):
-    from bip375_interop.jade_worker import _qemu_executable
+    from sp_interop.adapters.jade_worker import _qemu_executable
 
     monkeypatch.setattr("shutil.which", lambda name: None)
     for version in ("esp_develop_9.0.0_20240606", "esp_develop_9.2.2_20250817"):
@@ -228,7 +219,7 @@ def test_qemu_is_found_under_idf_tools_path(tmp_path, monkeypatch):
 def test_jade_worker_stops_waiting_when_qemu_exits(tmp_path: Path) -> None:
     import pytest
 
-    from bip375_interop.signer_worker import WorkerRequestError
+    from sp_interop.adapters.signer_worker import WorkerRequestError
 
     class ExitedQemu(FakeQemu):
         returncode = 1
@@ -254,24 +245,3 @@ def test_jade_worker_stops_waiting_when_qemu_exits(tmp_path: Path) -> None:
     with pytest.raises(WorkerRequestError, match="exited"):
         worker._open("published test mnemonic")
     assert len(sleeps) <= 1
-
-
-def test_jade_worker_refuses_a_rejected_descriptor() -> None:
-    import pytest
-
-    from bip375_interop.signer_worker import WorkerRequestError
-
-    class Refusing(FakeJade):
-        def register_descriptor(self, *args) -> bool:
-            return False
-
-    worker = JadeWorker(
-        environ={"BIP375_JADE_ENDPOINT": "tcp:127.0.0.1:30121"},
-        api_factory=lambda **_kwargs: Refusing(),
-    )
-    with pytest.raises(WorkerRequestError, match="rejected"):
-        worker.process({
-            "suite": "musig2-sp", "mnemonic": "published test mnemonic",
-            "network": "regtest", "descriptor": "tr(musig(...)/<0;1>/*)",
-            "psbt": base64.b64encode(b"psbt").decode(),
-        })

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from bip375_interop.psbt_maps import (
+from sp_interop.core.psbt_maps import (
     PsbtFormatError,
     PsbtMergeError,
     merge_psbts,

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from embit.transaction import Transaction
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 from sp_interop.case import CaseSpec
 from sp_interop.prevouts import SATS_PER_BTC, ChainVerdict, OfflineBackend, backend_for
 from sp_interop.wallets import input_script

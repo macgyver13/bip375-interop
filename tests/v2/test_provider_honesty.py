@@ -57,9 +57,15 @@ def test_embit_judge_surfaces_upstream_validation_error(monkeypatch):
 
 
 def test_btclib_coordinator_has_no_harness_precondition_guard():
-    source = (REPO / "src" / "bip375_interop" / "btclib_coordinator.py").read_text()
+    source = (REPO / "src" / "sp_interop" / "adapters" / "btclib_coordinator.py").read_text()
     assert "precondition failed" not in source
     assert "set_output_scripts(psbt)" in source
+
+
+def test_spdk_cli_has_no_musig2_output_check_bypass():
+    source = (REPO / "spdk-cli" / "src" / "main.rs").read_text()
+    assert "SkipSpOutputCheck" not in source
+    assert "is_musig2" not in source
 
 
 def test_spdk_coordinator_has_no_harness_precondition_or_precommit_guards():

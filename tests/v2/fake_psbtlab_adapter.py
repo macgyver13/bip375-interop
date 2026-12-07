@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from bip375_interop.psbt_maps import PSBT_MAGIC, PsbtEntry, PsbtMap, PsbtV2, parse_psbt  # noqa: E402
+from sp_interop.core.psbt_maps import PSBT_MAGIC, PsbtEntry, PsbtMap, PsbtV2, parse_psbt  # noqa: E402
 
 PROTOCOL = "psbt-lab.adapter/0.2"
 IDENTITY = {"name": "fake-wallet", "version": "1.0.0", "sourceRevision": "fake-wallet-test",

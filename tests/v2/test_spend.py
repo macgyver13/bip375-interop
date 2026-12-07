@@ -11,7 +11,7 @@ from embit.silent_payments import SilentPaymentsPSBT
 from embit.silent_payments.sp import apply_label, derive_sp_outputs
 from embit.transaction import Transaction, TransactionInput, TransactionOutput, Witness
 
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.core.test_seeds import mnemonic_for
 from sp_interop.case import OutputSpec
 from sp_interop.prevouts import Prevout, output_prevout
 from sp_interop.recipients import recipient

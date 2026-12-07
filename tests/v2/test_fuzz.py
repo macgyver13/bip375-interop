@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 from sp_interop import fuzz
 from sp_interop.case import CaseSpec
 from sp_interop.fuzz import shrink, stream, write_pinned

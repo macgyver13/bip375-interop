@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 from sp_interop import cli, vectors
 from sp_interop.impact import diff_matrices
 from sp_interop.markdown import render_comparison_markdown, render_markdown

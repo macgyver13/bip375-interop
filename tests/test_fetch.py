@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bip375_interop.checkouts import inspect_checkout
-from bip375_interop.cli import main
-from bip375_interop.config import load_config
+from sp_interop.core.checkouts import inspect_checkout
+from sp_interop.core.config import load_config
+from sp_interop.core.fetch import FetchError, fetch
 
 
 def _git(path: Path, *args: str) -> str:
@@ -31,20 +31,18 @@ def _allow_file_submodules(monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
 
 
-def _profile(tmp_path: Path, pins: dict[str, str], sources: dict) -> tuple[Path, list[str]]:
+def _profile(tmp_path: Path, pins: dict[str, str], sources: dict) -> tuple[Path, tuple[Path, Path, Path]]:
     profile = tmp_path / "profile"
     profile.mkdir()
-    (profile / "interop.yaml").write_text(yaml.safe_dump({
+    config_path = profile / "interop.yaml"
+    config_path.write_text(yaml.safe_dump({
         "suites": ["bip375"],
         "checkouts": {name: {"path": f"~/src/{name}", "revision": None} for name in pins},
     }))
     (profile / "interop.lock").write_text(yaml.safe_dump({"checkouts": pins}))
-    (tmp_path / "sources.yaml").write_text(yaml.safe_dump(sources))
-    args = [
-        "--config", str(profile / "interop.yaml"), "fetch",
-        "--sources", str(tmp_path / "sources.yaml"), "--checkouts-dir", str(tmp_path / ".checkouts"),
-    ]
-    return profile, args
+    sources_path = tmp_path / "sources.yaml"
+    sources_path.write_text(yaml.safe_dump(sources))
+    return profile, (config_path, sources_path, tmp_path / ".checkouts")
 
 
 def test_fetch_clones_the_lock_commit_and_writes_a_config(tmp_path: Path):
@@ -54,9 +52,10 @@ def test_fetch_clones_the_lock_commit_and_writes_a_config(tmp_path: Path):
     _git(upstream, "commit", "-q", "-am", "moved on")
     profile, args = _profile(tmp_path, {"embit": first}, {"embit": f"file://{upstream}"})
 
-    assert main(args) == 0
+    fetched, cloned = fetch(*args)
+    assert cloned == ["embit"]
+    assert fetched == profile / "interop.fetched.yaml"
 
-    fetched = profile / "interop.fetched.yaml"
     config = load_config(fetched)
     assert config.checkouts["embit"].path == (tmp_path / ".checkouts" / f"embit@{first[:12]}").resolve()
     assert config.suites == ("bip375",)
@@ -65,20 +64,18 @@ def test_fetch_clones_the_lock_commit_and_writes_a_config(tmp_path: Path):
     assert (config.checkouts["embit"].path / "f").read_text() == "one"
 
 
-def test_fetch_is_idempotent_and_refuses_a_moved_checkout(tmp_path: Path, capsys):
+def test_fetch_is_idempotent_and_refuses_a_moved_checkout(tmp_path: Path):
     rev = _repo(tmp_path / "upstream", {"f": "x"})
     _, args = _profile(tmp_path, {"embit": rev}, {"embit": f"file://{tmp_path / 'upstream'}"})
-    assert main(args) == 0
-    capsys.readouterr()
+    assert fetch(*args)[1] == ["embit"]
 
-    assert main(args) == 0
-    assert '"fetched": []' in capsys.readouterr().out
+    assert fetch(*args)[1] == []
 
     dest = tmp_path / ".checkouts" / f"embit@{rev[:12]}"
     (dest / "f").write_text("y")
     _git(dest, "commit", "-q", "-am", "local")
-    assert main(args) == 2
-    assert "another commit" in capsys.readouterr().err
+    with pytest.raises(FetchError, match="another commit"):
+        fetch(*args)
 
 
 def test_fetch_inits_only_listed_submodules_with_url_overrides(tmp_path: Path):
@@ -108,7 +105,7 @@ def test_fetch_inits_only_listed_submodules_with_url_overrides(tmp_path: Path):
         "submodules": ["external/lib", "external/lib/libs/inner"],
     }})
 
-    assert main(args) == 0
+    assert fetch(*args)[1] == ["coldcard"]
 
     dest = tmp_path / ".checkouts" / f"coldcard@{rev[:12]}"
     assert (dest / "external/lib/l").read_text() == "lib"
@@ -131,21 +128,20 @@ def test_fetch_url_override_finds_a_submodule_named_apart_from_its_path(tmp_path
         "url": f"file://{top}", "urls": {"vendor/embit": f"file://{lib}"}, "submodules": ["vendor/embit"],
     }})
 
-    assert main(args) == 0
+    assert fetch(*args)[1] == ["krux"]
 
     assert (tmp_path / ".checkouts" / f"krux@{rev[:12]}" / "vendor/embit/l").read_text() == "lib"
 
 
-def test_fetch_needs_a_source_for_every_checkout(tmp_path: Path, capsys):
+def test_fetch_needs_a_source_for_every_checkout(tmp_path: Path):
     rev = _repo(tmp_path / "upstream", {"f": "x"})
     _, args = _profile(tmp_path, {"embit": rev, "jade": rev}, {"embit": f"file://{tmp_path / 'upstream'}"})
 
-    assert main(args) == 2
+    with pytest.raises(FetchError, match="jade: no entry"):
+        fetch(*args)
 
-    assert "jade: no entry" in capsys.readouterr().err
 
-
-def test_fetch_in_place_clones_into_the_configured_paths(tmp_path: Path, capsys):
+def test_fetch_in_place_clones_into_the_configured_paths(tmp_path: Path):
     rev = _repo(tmp_path / "upstream", {"f": "x"})
     profile, args = _profile(tmp_path, {"embit": rev}, {"embit": f"file://{tmp_path / 'upstream'}"})
     dest = tmp_path / "work" / "embit"
@@ -153,13 +149,14 @@ def test_fetch_in_place_clones_into_the_configured_paths(tmp_path: Path, capsys)
         "suites": ["bip375"], "checkouts": {"embit": {"path": str(dest), "revision": None}},
     }))
 
-    assert main([*args, "--in-place"]) == 0
+    out, cloned = fetch(*args, in_place=True)
+    assert out == profile / "interop.yaml"
+    assert cloned == ["embit"]
 
     assert inspect_checkout(load_config(profile / "interop.yaml").checkouts["embit"]).revision == rev
     assert not (profile / "interop.fetched.yaml").exists()
     assert not (tmp_path / ".checkouts").exists()
-    capsys.readouterr()
 
     _git(dest, "commit", "-q", "--allow-empty", "-m", "local")
-    assert main([*args, "--in-place"]) == 2
-    assert "another commit" in capsys.readouterr().err
+    with pytest.raises(FetchError, match="another commit"):
+        fetch(*args, in_place=True)

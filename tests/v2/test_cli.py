@@ -26,9 +26,8 @@ def _repo(tmp_path):
 
 def test_providers_json_with_hello(tmp_path, monkeypatch, capsys):
     config = _repo(tmp_path)
-    # The fake provider runs with PYTHONPATH=<repo>/src and imports the real packages.
-    for package in ("sp_interop", "bip375_interop"):
-        (tmp_path / "src" / package).symlink_to(SRC / package)
+    # The fake provider runs with PYTHONPATH=<repo>/src and imports sp_interop.
+    (tmp_path / "src" / "sp_interop").symlink_to(SRC / "sp_interop")
     monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
     assert cli.main(["--config", str(config), "providers", "--json", "--hello"]) == 0
     data = json.loads(capsys.readouterr().out)["providers"]

@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 from embit import bip32, bip39, script
 
-from bip375_interop.adapters.spdk import (
+from sp_interop.adapters.spdk import (
     SpdkCoordinatorAdapter,
     SpdkCoordinatorError,
     spdk_coordinator_binary,
 )
-from bip375_interop.errors import InteropError
-from bip375_interop.psbt_maps import parse_psbt
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.core.errors import InteropError
+from sp_interop.core.psbt_maps import parse_psbt
+from sp_interop.core.test_seeds import mnemonic_for
 
 
 def _fake_checkout(tmp_path: Path) -> Path:
@@ -76,7 +76,14 @@ def test_coordinator_real_wallet_lifecycle(tmp_path: Path, input_type: str, root
     assert_wallet_lifecycle(adapter, tmp_path, input_type, root_path)
 
 
-def assert_wallet_lifecycle(adapter, tmp_path: Path, input_type: str, root_path: bool):
+def assert_wallet_lifecycle(
+    adapter,
+    tmp_path: Path,
+    input_type: str,
+    root_path: bool,
+    *,
+    allows_reresolve: bool = False,
+):
     """Shared helper regression: exact manifest, two owners, independent resolution/extraction."""
     btclib_python = Path("/Users/macgyver/src/btclib-wallet/.venv/bin/python")
     if not btclib_python.is_file():
@@ -206,12 +213,16 @@ extracted.write_bytes(tx.serialize(include_witness=True))
     assert result.returncode == 0, result.stderr
     signed = parse_psbt(resolved.read_bytes())
     resolved_again = tmp_path / "resolved-again.psbt"
-    adapter.resolve(config, resolved, resolved_again)
-    reparsed = parse_psbt(resolved_again.read_bytes())
-    for before, after in zip((*signed.inputs, *signed.outputs), (*reparsed.inputs, *reparsed.outputs)):
-        assert {entry.key: entry.value for entry in before.entries} == {
-            entry.key: entry.value for entry in after.entries
-        }
+    if allows_reresolve:
+        adapter.resolve(config, resolved, resolved_again)
+        reparsed = parse_psbt(resolved_again.read_bytes())
+        for before, after in zip((*signed.inputs, *signed.outputs), (*reparsed.inputs, *reparsed.outputs)):
+            assert {entry.key: entry.value for entry in before.entries} == {
+                entry.key: entry.value for entry in after.entries
+            }
+    else:
+        with pytest.raises(InteropError):
+            adapter.resolve(config, resolved, resolved_again)
     sp_output = signed.outputs[1]
     script_bytes = sp_output.get(b"\x04")
     corrupt_script = script_bytes[:-1] + bytes([script_bytes[-1] ^ 1])

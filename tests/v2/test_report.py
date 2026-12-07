@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 from sp_interop.report import SCHEMA, build_report, write_report
 
 CASE = {

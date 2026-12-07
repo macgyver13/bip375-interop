@@ -1,7 +1,7 @@
 import pytest
 
-from bip375_interop.errors import ConfigurationError
-from bip375_interop.models import HarnessConfig
+from sp_interop.core.errors import ConfigurationError
+from sp_interop.core.models import HarnessConfig
 from sp_interop import generate as gen
 from sp_interop.case import CaseSpec
 from sp_interop.manifest import Launch, ProviderEntry, ProviderManifest, Registry

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 from sp_interop.findings import Finding, exit_code, fixed_rules, load_rules, match
 
 RULES = """

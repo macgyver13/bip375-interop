@@ -1,6 +1,6 @@
 import base64
 
-from bip375_interop.psbt_maps import parse_psbt
+from sp_interop.core.psbt_maps import parse_psbt
 from sp_interop.commitment import commitment
 from sp_interop.recipients import recipient
 
@@ -104,7 +104,7 @@ outputs:
 def test_create_keeps_taproot_key_origin(start_provider):
     from embit.silent_payments import SilentPaymentsPSBT
 
-    from bip375_interop.coordinator import assert_created_inputs
+    from sp_interop.core.invariants import assert_created_inputs
     from sp_interop.case import CaseSpec
     from sp_interop.coordination import build_manifest
     from sp_interop.prevouts import OfflineBackend

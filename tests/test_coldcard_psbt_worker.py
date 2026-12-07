@@ -4,7 +4,7 @@ import base64
 import subprocess
 from pathlib import Path
 
-from bip375_interop.coldcard_psbt_worker import ColdcardPsbtWorker, handle_request
+from sp_interop.adapters.coldcard_psbt_worker import ColdcardPsbtWorker, handle_request
 
 
 class FakePacker:
@@ -93,21 +93,18 @@ def test_coldcard_worker_reuses_one_seeded_device() -> None:
     assert base64.b64decode(second["psbt"]) == b"psbt\xffcoldcard-signed"
 
 
-def test_coldcard_worker_enrolls_descriptor_once_for_musig2_sp() -> None:
+def test_coldcard_worker_rejects_musig2_sp() -> None:
     device = FakeDevice()
     worker = ColdcardPsbtWorker(device_factory=lambda **_kwargs: device, packer=FakePacker)
     worker._device = device
     worker._seed_script = Path("/tmp/set_seed.py")
     request = _request()
     request["suite"] = "musig2-sp"
-    request["descriptor"] = "tr(musig(...)/<0;1>/*)"
 
-    worker.process(request)
-    worker.process(request)
+    response = handle_request(worker, {"id": "1", "op": "process_psbt", **request})
 
-    enroll_uploads = [call for call in device.calls if call[0] == "upload" and b"bip375-interop" in call[1]]
-    assert len(enroll_uploads) == 1
-    assert sum(call[1][0] == "enroll" for call in device.calls if call[0] == "send") == 1
+    assert response["ok"] is False
+    assert response["error"]["code"] == "unsupported"
 
 
 def test_coldcard_worker_rejects_a_second_signer_seed() -> None:

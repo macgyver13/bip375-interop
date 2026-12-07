@@ -5,8 +5,7 @@ import io
 import json
 from types import SimpleNamespace
 
-from bip375_interop.signer_worker import (
-    BitSagaWorker,
+from sp_interop.adapters.signer_worker import (
     SeedSignerWorker,
     handle_request,
     serve,
@@ -37,32 +36,12 @@ class FakeHDKey:
         return b"root-" + seed
 
 
-class FakeSession:
-    created = 0
-
-    def __init__(self) -> None:
-        type(self).created += 1
-        self.round = 0
-
-    def advance(self, psbt: FakePSBT, root: bytes):
-        self.round += 1
-        psbt.payload += b"-r" + str(self.round).encode() + b"-" + root
-        return SimpleNamespace(stage=FakeMusig.SHARES if self.round == 1 else FakeMusig.SIGNED)
-
-
-class FakeMusig:
-    SHARES = 1
-    SIGNED = 2
-    Session = FakeSession
-
-
 def fake_loader(name: str):
     modules = {
         "embit.silent_payments": SimpleNamespace(SilentPaymentsPSBT=FakePSBT),
         "embit.silent_payments.psbt": SimpleNamespace(SilentPaymentsPSBT=FakePSBT),
         "embit.bip32": SimpleNamespace(HDKey=FakeHDKey),
         "embit.bip39": SimpleNamespace(mnemonic_to_seed=lambda words: words.encode()),
-        "seedsigner.helpers.musig2_psbt": FakeMusig,
     }
     return modules[name]
 
@@ -108,52 +87,13 @@ def test_upstream_worker_processes_plain_bip375_and_rejects_musig2() -> None:
     assert unsupported["error"]["code"] == "unsupported"
 
 
-def test_bitsaga_worker_retains_session_across_musig2_rounds() -> None:
-    FakeSession.created = 0
-    worker = BitSagaWorker(fake_loader)
-    first = handle_request(
-        worker,
-        _request(suite="musig2-sp", session_id="alice"),
-    )
-    second = handle_request(
-        worker,
-        _request(
-            suite="musig2-sp",
-            session_id="alice",
-            psbt=first["result"]["psbt"],
-        ),
-    )
-
-    assert first["result"]["stage"] == "shares"
-    assert second["result"]["stage"] == "signed"
-    assert FakeSession.created == 1
-    assert "alice" not in worker._sessions
-
-
-def test_bitsaga_worker_rejects_derive_then_aggregate_explicitly() -> None:
-    response = handle_request(
-        BitSagaWorker(fake_loader),
-        _request(
-            suite="musig2-sp",
-            session_id="alice",
-            key_architecture="derive-then-aggregate",
-        ),
-    )
-
-    assert response["ok"] is False
-    assert response["error"]["code"] == "unsupported"
-    assert "aggregate-then-derive" in response["error"]["message"]
-
-
 def test_missing_sibling_runtime_is_discovered_not_faked() -> None:
     def missing(_name: str):
         raise ImportError("embit extension unavailable")
 
-    worker = BitSagaWorker(missing)
+    worker = SeedSignerWorker(missing)
     capabilities = handle_request(worker, {"id": 1, "op": "capabilities"})
-    processing = handle_request(
-        worker, _request(suite="musig2-sp", session_id="alice")
-    )
+    processing = handle_request(worker, _request())
 
     assert capabilities["result"]["plain_bip375"] is False
     assert capabilities["result"]["musig2_sp"] is False

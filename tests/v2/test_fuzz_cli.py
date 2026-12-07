@@ -4,7 +4,7 @@ from itertools import islice
 
 import yaml
 
-from bip375_interop import config as harness_config
+from sp_interop.core import config as harness_config
 from sp_interop import cli, fuzz
 from sp_interop.case import CaseSpec
 from sp_interop.fuzz import stream

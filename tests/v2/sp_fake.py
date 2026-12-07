@@ -24,7 +24,7 @@ import os
 from embit import bip32, bip39
 from embit.transaction import Transaction
 
-from bip375_interop.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, _encode_compact_size, parse_psbt
+from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2, _encode_compact_size, parse_psbt
 from sp_interop.contract import serve
 from sp_interop.recipients import sp_info
 
