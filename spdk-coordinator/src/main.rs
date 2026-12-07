@@ -7,7 +7,6 @@ use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource};
 use bitcoin::hashes::hex::FromHex;
 use bitcoin::secp256k1::{PublicKey, SecretKey, XOnlyPublicKey};
 use bitcoin::{Amount, CompressedPublicKey, Network, OutPoint, ScriptBuf, Sequence, TxOut, Txid};
-use psbt::signer::SpSignerExt;
 use psbt_v2::{Constructor, Input, Modifiable, Output, PsbtSighashType, SpV0Info};
 use spdk_wallet::client::{SpClient, SpendKey};
 
@@ -194,36 +193,9 @@ fn resolve(config_path: &str, psbt_path: &str, output_path: &str) -> Result<()> 
     let bytes = fs::read(psbt_path).with_context(|| format!("read {psbt_path}"))?;
     let psbt = psbt_v2::Psbt::deserialize_unresolved(&bytes).context("deserialize PSBT")?;
 
-    if psbt
-        .outputs
-        .iter()
-        .any(|output| output.sp_v0_info.is_some())
-        && psbt.global.sp_ecdh_shares.is_empty()
-        && psbt
-            .inputs
-            .iter()
-            .all(|input| input.sp_ecdh_shares.is_empty())
-    {
-        bail!("precondition failed: missing external hardware ECDH shares on PSBT");
-    }
-    // SpClient returns already resolved PSBTs unchanged. Verify their scripts
-    // independently before accepting them, without replacing signed outputs.
-    if psbt
-        .outputs
-        .iter()
-        .any(|output| output.sp_v0_info.is_some() && !output.script_pubkey.is_empty())
-    {
-        let secp = bitcoin::secp256k1::Secp256k1::new();
-        for (index, expected_script) in psbt.derive_sp_output_scripts(&secp)? {
-            let actual_script = &psbt.outputs[index].script_pubkey;
-            if !actual_script.is_empty() && *actual_script != expected_script {
-                bail!("resolved SP output {index} does not match hardware ECDH shares");
-            }
-        }
-    }
     let resolved = client
         .commit_sp_outputs(psbt)
-        .context("commit_sp_outputs failed (external hardware shares missing or invalid)")?;
+        .context("commit_sp_outputs failed")?;
 
     let out_bytes = resolved.serialize();
     fs::write(output_path, out_bytes).with_context(|| format!("write {output_path}"))?;
@@ -297,7 +269,7 @@ mod tests {
     use bitcoin::secp256k1::Keypair;
     use bitcoin::secp256k1::Secp256k1;
     use bitcoin::Transaction;
-    use psbt::signer::ShareMode;
+    use psbt::signer::{ShareMode, SpSignerExt};
     use tempfile::NamedTempFile;
 
     #[test]

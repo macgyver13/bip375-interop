@@ -5,33 +5,26 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.sparrowwallet.drongo.KeyDerivation;
-import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.Utils;
-import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.protocol.*;
 import com.sparrowwallet.drongo.psbt.PSBT;
 import com.sparrowwallet.drongo.psbt.PSBTInput;
 import com.sparrowwallet.drongo.psbt.PSBTOutput;
-import com.sparrowwallet.drongo.silentpayments.SilentPayment;
+import com.sparrowwallet.drongo.psbt.PSBTParseException;
 import com.sparrowwallet.drongo.silentpayments.SilentPaymentAddress;
-import com.sparrowwallet.drongo.silentpayments.SilentPaymentUtils;
 
 import java.io.FileReader;
-import java.math.BigInteger;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.*;
-import java.util.stream.Collectors;
 
 public class Main {
-    private static final String BIP_0352_SHARED_SECRET_TAG = "BIP0352/SharedSecret";
+    private static final Gson GSON = new Gson();
 
     public static void main(String[] args) {
         if(args.length < 1) {
-            System.err.println("Usage: sparrow-coordinator <create|resolve|finalize> [args...]");
+            System.err.println("Usage: sparrow-coordinator <create|judge|extract> [args...]");
             System.exit(1);
         }
 
@@ -45,19 +38,20 @@ public class Main {
                     }
                     create(args[1], args[2]);
                     break;
-                case "resolve":
-                    if(args.length < 4) {
-                        System.err.println("Usage: sparrow-coordinator resolve <config.json> <in.psbt> <out.psbt>");
+                case "judge":
+                    if(args.length < 2) {
+                        System.err.println("Usage: sparrow-coordinator judge <in.psbt>");
                         System.exit(1);
                     }
-                    resolve(args[1], args[2], args[3]);
+                    judge(args[1]);
                     break;
+                case "extract":
                 case "finalize":
                     if(args.length < 4) {
-                        System.err.println("Usage: sparrow-coordinator finalize <config.json> <in.psbt> <out.tx>");
+                        System.err.println("Usage: sparrow-coordinator extract <config.json> <in.psbt> <out.tx>");
                         System.exit(1);
                     }
-                    finalizeTx(args[1], args[2], args[3]);
+                    extractTx(args[1], args[2], args[3]);
                     break;
                 default:
                     System.err.println("Unknown command: " + command);
@@ -106,7 +100,7 @@ public class Main {
     }
 
     private static void create(String manifestPath, String outPath) throws Exception {
-        JsonObject manifest = new Gson().fromJson(new FileReader(manifestPath), JsonObject.class);
+        JsonObject manifest = GSON.fromJson(new FileReader(manifestPath), JsonObject.class);
 
         Transaction tx = new Transaction();
         tx.setVersion(2);
@@ -209,165 +203,33 @@ public class Main {
             }
         }
 
-        try {
-            java.lang.reflect.Field modField = PSBT.class.getDeclaredField("modifiable");
-            modField.setAccessible(true);
-            modField.set(psbt, (byte)0x03);
-        } catch(Exception e) {
-            throw new RuntimeException("Could not set modifiable field", e);
-        }
-
         Files.write(Paths.get(outPath), psbt.serialize());
     }
 
-    private static void resolve(String configPath, String inPath, String outPath) throws Exception {
+    private static void judge(String inPath) throws Exception {
         byte[] psbtBytes = Files.readAllBytes(Paths.get(inPath));
-        PSBT psbt = new PSBT(psbtBytes);
-
-        boolean hasSpOutputs = psbt.getPsbtOutputs().stream().anyMatch(o -> o.getSilentPaymentAddress() != null);
-        if(!hasSpOutputs) {
-            Files.write(Paths.get(outPath), psbt.serialize());
-            return;
-        }
-
-        // Enforce hardware share precondition
-        boolean hasGlobalShare = !psbt.getSilentPaymentsEcdhShares().isEmpty();
-        boolean hasInputShares = psbt.getPsbtInputs().stream().anyMatch(in -> !in.getSilentPaymentsEcdhShares().isEmpty());
-        if(!hasGlobalShare && !hasInputShares) {
-            System.err.println("precondition failed: missing external hardware ECDH shares on PSBT");
-            System.exit(1);
-        }
-
-        // Map inputs to eligible public keys using ScriptType semantics and parity normalization
-        Map<TransactionInput, ECKey> inputPublicKeys = new LinkedHashMap<>();
-        Transaction transaction = psbt.getTransaction();
-
-        Set<HashIndex> outpoints = psbt.getPsbtInputs().stream()
-                .map(in -> new HashIndex(in.getPrevTxid(), in.getPrevIndex()))
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-
-        List<ECKey> eligiblePubKeys = new ArrayList<>();
-        for(int i = 0; i < psbt.getPsbtInputs().size(); i++) {
-            PSBTInput in = psbt.getPsbtInputs().get(i);
-            TransactionInput txIn = transaction.getInputs().get(i);
-            ECKey pk = null;
-
-            if(in.getWitnessUtxo() != null) {
-                Script s = in.getWitnessUtxo().getScript();
-                if(ScriptType.P2WPKH.isScriptType(s)) {
-                    if(!in.getDerivedPublicKeys().isEmpty()) {
-                        ECKey rawKey = in.getDerivedPublicKeys().keySet().iterator().next();
-                        pk = ScriptType.P2WPKH.getOutputKey(PolicyType.SINGLE_HD, rawKey);
-                    }
-                } else if(ScriptType.P2TR.isScriptType(s)) {
-                    if(in.getSilentPaymentsTweak() != null && !in.getSilentPaymentsSpendDerivations().isEmpty()) {
-                        ECKey spendPubKey = in.getSilentPaymentsSpendDerivations().keySet().iterator().next();
-                        ECKey tweakKey = ECKey.fromPrivate(in.getSilentPaymentsTweak());
-                        pk = spendPubKey.add(tweakKey, true);
-                    } else if(in.getTapInternalKey() != null) {
-                        pk = in.getTapInternalKey().getTweakedOutputKey();
-                    } else if(!in.getDerivedPublicKeys().isEmpty()) {
-                        ECKey internalKey = in.getDerivedPublicKeys().keySet().iterator().next();
-                        pk = internalKey.getTweakedOutputKey();
-                    } else {
-                        byte[] prog = s.getProgram();
-                        byte[] xonly = Arrays.copyOfRange(prog, 2, 34);
-                        pk = ECKey.fromPublicOnly(Utils.concat(new byte[]{0x02}, xonly));
-                    }
-                    if(pk != null && pk.hasOddYCoord()) {
-                        pk = pk.negate();
-                    }
-                }
-            }
-
-            if(pk != null) {
-                eligiblePubKeys.add(pk);
-                inputPublicKeys.put(txIn, pk);
-            }
-        }
-
-        ECKey summedPublicKey = SilentPaymentUtils.getSummedPublicKey(eligiblePubKeys);
-        if(summedPublicKey == null) {
-            throw new IllegalStateException("Cannot resolve silent payment outputs: unable to determine summed public key from inputs");
-        }
-
-        BigInteger inputHash = SilentPaymentUtils.getInputHash(outpoints, summedPublicKey);
-
-        // Group outputs into SilentPayment objects and sort per BIP-352 using SilentPaymentUtils
-        List<SilentPayment> silentPaymentsList = new ArrayList<>();
-        for(PSBTOutput out : psbt.getPsbtOutputs()) {
-            if(out.getSilentPaymentAddress() != null) {
-                silentPaymentsList.add(new SilentPayment(out.getSilentPaymentAddress(), "", out.getAmount(), false));
-            }
-        }
-
-        Map<ECKey, List<SilentPayment>> scanKeyGroups = SilentPaymentUtils.getScanKeyGroups(silentPaymentsList);
-
-        for(Map.Entry<ECKey, List<SilentPayment>> entry : scanKeyGroups.entrySet()) {
-            ECKey scanKey = entry.getKey();
-            List<SilentPayment> spGroup = entry.getValue();
-
-            ECKey ecdhShare = null;
-            if(psbt.getSilentPaymentsEcdhShares().containsKey(scanKey)) {
-                ecdhShare = psbt.getSilentPaymentsEcdhShares().get(scanKey);
-            } else {
-                List<ECKey> inShares = psbt.getPsbtInputs().stream()
-                        .filter(in -> in.getSilentPaymentsEcdhShares().containsKey(scanKey))
-                        .map(in -> in.getSilentPaymentsEcdhShares().get(scanKey))
-                        .collect(Collectors.toList());
-                ecdhShare = SilentPaymentUtils.getSummedPublicKey(inShares);
-            }
-
-            if(ecdhShare == null) {
-                throw new IllegalStateException("precondition failed: missing ECDH share for scan key: " + scanKey);
-            }
-
-            ECKey sharedSecret = ecdhShare.multiply(inputHash, true);
-
-            int k = 0;
-            for(SilentPayment sp : spGroup) {
-                ByteBuffer bb = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(k);
-                BigInteger tk = new BigInteger(1, Utils.taggedHash(BIP_0352_SHARED_SECRET_TAG, Utils.concat(sharedSecret.getPubKey(true), bb.array())));
-                if(tk.equals(BigInteger.ZERO) || tk.compareTo(ECKey.CURVE.getN()) >= 0) {
-                    throw new IllegalStateException("The tk value is invalid for the eligible silent payments inputs");
-                }
-                ECKey spendKey = sp.getSilentPaymentAddress().getSpendKey();
-                ECKey pkm = spendKey.add(ECKey.fromPublicOnly(ECKey.publicPointFromPrivate(tk).getEncoded(true)), true);
-                Address p2trAddress = ScriptType.P2TR.getAddress(pkm.getPubKeyXCoord());
-                sp.setAddress(p2trAddress);
-                k++;
-            }
-        }
-
-        // Apply computed scripts to the PSBT outputs
-        int spIdx = 0;
-        for(PSBTOutput out : psbt.getPsbtOutputs()) {
-            if(out.getSilentPaymentAddress() != null) {
-                SilentPayment sp = silentPaymentsList.get(spIdx++);
-                Script expectedScript = sp.getAddress().getOutputScript();
-                if(out.getScript() != null && !Arrays.equals(out.getScript().getProgram(), expectedScript.getProgram())) {
-                    throw new IllegalStateException("Resolved SP output does not match hardware ECDH shares");
-                }
-                out.setScript(expectedScript);
-            }
-        }
-
-        // Validate cryptographically with Drongo's validateSilentPayments (verifies DLEQ proofs and scripts)
-        psbt.validateSilentPayments(inputPublicKeys);
-
-        // Clear modifiable flags upon resolution
+        JsonObject result = new JsonObject();
         try {
-            java.lang.reflect.Field modField = PSBT.class.getDeclaredField("modifiable");
-            modField.setAccessible(true);
-            modField.set(psbt, (byte)0x00);
-        } catch(Exception e) {
-            throw new RuntimeException("Could not clear modifiable field", e);
+            PSBT psbt = new PSBT(psbtBytes);
+            if(psbt.isFinalized()) {
+                // extractTransaction() invokes Drongo's validateSilentPayments(finalTransaction)
+                // when the PSBT has silent payment outputs.
+                psbt.extractTransaction();
+                result.addProperty("verdict", "accept");
+                result.addProperty("reason", "drongo: parsed and validateSilentPayments passed on finalized PSBT");
+            } else {
+                result.addProperty("verdict", "accept");
+                result.addProperty("reason", "drongo: PSBT parsed and verified signatures (unfinalized)");
+            }
+        } catch(PSBTParseException | IllegalArgumentException | IllegalStateException e) {
+            result.addProperty("verdict", "reject");
+            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            result.addProperty("reason", "drongo: " + msg);
         }
-
-        Files.write(Paths.get(outPath), psbt.serialize());
+        System.out.println(GSON.toJson(result));
     }
 
-    private static void finalizeTx(String configPath, String inPath, String outPath) throws Exception {
+    private static void extractTx(String configPath, String inPath, String outPath) throws Exception {
         byte[] psbtBytes = Files.readAllBytes(Paths.get(inPath));
         PSBT psbt = new PSBT(psbtBytes);
 

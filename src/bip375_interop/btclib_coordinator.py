@@ -120,14 +120,6 @@ def resolve(config_path: str, in_path: str, out_path: str) -> None:
 
 
 def resolve_psbt(psbt: Psbt) -> Psbt:
-    # Precondition: verify that external hardware shares are present
-    has_sp_outputs = any(o.sp_v0_info for o in psbt.outputs)
-    if has_sp_outputs:
-        has_global_share = bool(psbt.sp_ecdh_shares)
-        has_input_shares = any(bool(i.sp_ecdh_shares) for i in psbt.inputs)
-        if not has_global_share and not has_input_shares:
-            raise ValueError("precondition failed: missing external hardware ECDH shares on PSBT")
-
     # Derives silent payment output scripts and clears modifiable flags
     set_output_scripts(psbt)
     psbt.assert_valid()

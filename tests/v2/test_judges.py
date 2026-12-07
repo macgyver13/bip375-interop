@@ -109,6 +109,8 @@ def test_answers_every_vector(config, vectors, provider_id):
             assert output["reason"]
 
 
-def test_embit_leaves_finalize_to_other_judges(config, vectors):
+def test_embit_judges_finalize_stage_via_upstream_validate_sp(config, vectors):
     with _provider(config, "embit") as client:
-        assert _verdict(client, vectors["valid"][1], stage="finalize")["verdict"] == "n/a"
+        output = _verdict(client, vectors["valid"][1], stage="finalize")
+        assert output["verdict"] == "accept"
+        assert "validate_sp" in output["reason"]

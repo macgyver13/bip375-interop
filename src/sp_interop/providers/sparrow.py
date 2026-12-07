@@ -1,8 +1,14 @@
-"""Sparrow provider: Sparrow/Drongo coordinator for create and resolve.
+"""Sparrow provider: Sparrow/Drongo PSBTv2 creator and judge.
 
 Runs ``sparrow-coordinator`` (this repo's Gradle jar, built with ``./gradlew jar`` in
 ``sparrow-coordinator/``) through java, via ``SparrowCoordinatorAdapter``. The registry
 reports the provider as not installed until that jar exists.
+
+Upstream Drongo exposes PSBTv2 creation (``new PSBT(tx)``) and PSBT parsing/validation
+(``new PSBT(bytes)`` plus ``extractTransaction()`` -> ``validateSilentPayments`` on
+finalized PSBTs). Drongo has no coordinator-side ECDH share resolution API (its
+``Wallet.computeSilentPaymentOutputs`` requires private wallet keys), so ``resolve`` is
+not claimed.
 """
 
 from __future__ import annotations
@@ -14,11 +20,11 @@ from pathlib import Path
 from bip375_interop.adapters.sparrow import SparrowCoordinatorAdapter, SparrowCoordinatorError
 
 from ..contract import ProviderRejected, serve
-from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation
+from . import checkout_dir, decode_psbt, encode_psbt, hello, implementation, verdict
 
-OPERATIONS = ("hello", "sp-create", "sp-resolve")
+OPERATIONS = ("hello", "sp-create", "judge")
 SCRIPT_TYPES = ("p2wpkh", "p2tr-keypath")
-FEATURES = ("per-input-share", "co-owner", "multi-recipient")
+FEATURES = ("multi-recipient",)
 
 
 def create(adapter: SparrowCoordinatorAdapter, payload: dict) -> dict:
@@ -35,18 +41,21 @@ def create(adapter: SparrowCoordinatorAdapter, payload: dict) -> dict:
         return {"psbt": encode_psbt(out.read_bytes())}
 
 
-def resolve(adapter: SparrowCoordinatorAdapter, payload: dict) -> dict:
-    raw = checked_psbt(payload)
+def judge(adapter: SparrowCoordinatorAdapter, payload: dict) -> dict:
+    if not payload.get("psbt"):
+        return verdict("n/a", "sparrow judges PSBTs, not bare transactions")
+    try:
+        raw = decode_psbt(payload)
+    except Exception as exc:  # noqa: BLE001 - unparseable input is a reject verdict
+        return verdict("reject", f"drongo: invalid base64 psbt: {exc}")
     with tempfile.TemporaryDirectory() as tmp:
-        # sparrow-coordinator resolve reads no config; the argument keeps the adapter's shape.
-        config, source, out = Path(tmp, "config.json"), Path(tmp, "in.psbt"), Path(tmp, "out.psbt")
-        config.write_text("{}")
+        source = Path(tmp, "judge.psbt")
         source.write_bytes(raw)
         try:
-            adapter.resolve(config, source, out)
+            out = adapter.judge(source)
         except SparrowCoordinatorError as exc:
-            raise ProviderRejected("resolve-refused", str(exc)) from None
-        return {"psbt": encode_psbt(out.read_bytes())}
+            raise RuntimeError(str(exc)) from None
+    return verdict(out.get("verdict", "reject"), str(out.get("reason", "")))
 
 
 def main() -> None:
@@ -57,7 +66,7 @@ def main() -> None:
     serve({
         "hello": lambda payload: hello(OPERATIONS, SCRIPT_TYPES, FEATURES),
         "sp-create": lambda payload: create(adapter, payload),
-        "sp-resolve": lambda payload: resolve(adapter, payload),
+        "judge": lambda payload: judge(adapter, payload),
     }, implementation("sparrow", checkout, artifact=adapter.jar))
 
 

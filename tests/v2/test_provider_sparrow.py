@@ -23,9 +23,9 @@ def _manifest():
     return build_manifest(spec, OfflineBackend().fund(spec))
 
 
-def test_hello_reports_coordinator_roles(start_provider):
+def test_hello_reports_honest_drongo_roles(start_provider):
     client = start_provider("sparrow")
-    assert set(client.capabilities["roles"]) == {"create", "resolve"}
+    assert set(client.capabilities["roles"]) == {"create", "judge"}
     assert client.implementation["name"] == "sparrow"
 
 
@@ -38,11 +38,21 @@ def test_sp_create_builds_the_silent_payment_output(start_provider):
     assert psbt.outputs[0].get(b"\x09") == sp_info("rcpt-1", None)
 
 
-def test_sp_resolve_rejects_a_commitment_mismatch(start_provider):
+def test_judge_delegates_to_drongo(start_provider):
     client = start_provider("sparrow")
     created = client.call("sp-create", {"manifest": _manifest()})
     assert created.ok, created.error
-    result = client.call("sp-resolve", {"psbt": created.output["psbt"], "commitment": "00" * 32,
-                                        "as": "coordinator"})
-    assert result.status == "rejected"
-    assert result.error["class"] == "commitment-mismatch"
+
+    verdict = client.call("judge", {"psbt": created.output["psbt"], "stage": "create"})
+    assert verdict.ok, verdict.error
+    assert verdict.output["verdict"] == "accept"
+    assert "drongo:" in verdict.output["reason"]
+
+    bad = client.call("judge", {"psbt": base64.b64encode(b"not-a-psbt").decode(), "stage": "sign"})
+    assert bad.ok, bad.error
+    assert bad.output["verdict"] == "reject"
+    assert "drongo:" in bad.output["reason"]
+
+    tx_only = client.call("judge", {"tx": "00", "stage": "final-tx"})
+    assert tx_only.ok, tx_only.error
+    assert tx_only.output["verdict"] == "n/a"

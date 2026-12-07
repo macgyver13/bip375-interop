@@ -110,19 +110,42 @@ class SparrowCoordinatorAdapter:
         if result.returncode != 0:
             raise SparrowCoordinatorError(f"sparrow-coordinator create failed: {result.stderr.strip()}")
 
+    def plan_judge(self, in_path: Path) -> CommandPlan:
+        return CommandPlan(
+            "sparrow-coordinator-judge",
+            (
+                "java",
+                "-jar",
+                str(self.jar.resolve()),
+                "judge",
+                str(in_path.resolve()),
+            ),
+            self.coordinator_dir,
+        )
+
+    def judge(self, in_path: Path) -> dict[str, str]:
+        if not self.jar.is_file():
+            raise SparrowCoordinatorError(
+                f"sparrow-coordinator: {self.jar} is not built (run ./gradlew jar in {self.coordinator_dir})"
+            )
+        result = execute_plan(self.plan_judge(in_path), self._runner, check=False)
+        if result.returncode != 0:
+            raise SparrowCoordinatorError(f"sparrow-coordinator judge failed: {result.stderr.strip()}")
+        import json
+
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        if not lines:
+            raise SparrowCoordinatorError("sparrow-coordinator judge produced no output")
+        return json.loads(lines[-1])
+
     def resolve(
         self,
         config_path: Path,
         in_path: Path,
         out_path: Path,
     ) -> None:
-        if not self.jar.is_file():
-            raise SparrowCoordinatorError(
-                f"sparrow-coordinator: {self.jar} is not built (run ./gradlew jar in {self.coordinator_dir})"
-            )
-        result = execute_plan(
-            self.plan_resolve(config_path, in_path, out_path), self._runner, check=False
+        raise SparrowCoordinatorError(
+            "sparrow-coordinator resolve was removed: upstream Drongo has no coordinator-side "
+            "ECDH share resolution API (only private-key Wallet.computeSilentPaymentOutputs)"
         )
-        if result.returncode != 0:
-            raise SparrowCoordinatorError(f"sparrow-coordinator resolve failed: {result.stderr.strip()}")
 

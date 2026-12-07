@@ -1,12 +1,18 @@
-"""SeedSigner provider: the upstream BIP-375 software signer, run in process.
+"""SeedSigner provider: BIP-375 sole-owner signer shim.
 
-SeedSigner's signer is an in-process library (embit's silent payments), so there is no
-child to keep warm: this shim calls ``signer_worker.SeedSignerWorker`` directly.
+In upstream SeedSigner (``src/seedsigner/views/psbt_views.py``), silent payment
+signing delegates directly to ``embit.silent_payments.SilentPaymentsPSBT.sign_with(root)``
+followed by ``PSBTParser.trim(psbt)``.
+
+Current limitation (Phase 3 will add checkout-isolated execution and revision
+verification): ``signer_worker.SeedSignerWorker`` imports ``embit`` from the harness
+``.venv`` and calls ``psbt.sign_with(root)`` directly rather than launching an isolated
+subprocess against the configured ``seedsigner`` checkout. It adds no custom validation
+rules and surfaces ``EmbitError`` as ``signer-refused``.
+
 SeedSigner signs as sole owner only, so a co-owned send is out of scope here.
-
-Only resolve is exposed. The worker writes the shares, the output scripts and the
-signatures in one call, so a contribute or sign hop would sign early and fail the
-engine's phase contract. BIP-376 spend is untested, so it is not claimed.
+Only ``resolve`` is exposed because ``sign_with`` writes shares, output scripts, and
+signatures in one pass (``resolve-signs``). BIP-376 spend is untested, so it is not claimed.
 """
 
 from __future__ import annotations
