@@ -468,15 +468,183 @@ def test_vectors_cli_filtering_shorthand_and_progress_json(registry, vector_path
     assert meta["comparison"] is None
     assert meta["exit_code"] == 0
 
-    # Unimplemented --compare-provider and unknown provider fail cleanly with exit code 2.
-    assert cli.main([
-        "--config", str(REPO / "interop.yaml"),
-        "vectors", "--compare-provider", "btclib@HEAD",
-    ]) == 2
-    assert "Phase 3" in capsys.readouterr().err
-
+    # Unknown provider fails cleanly with exit code 2.
     assert cli.main([
         "--config", str(REPO / "interop.yaml"),
         "vectors", "--provider", "does-not-exist",
     ]) == 2
     assert "does-not-exist" in capsys.readouterr().err
+
+
+def test_vectors_compare_provider_compiled_returns_exit_2(tmp_path, monkeypatch, capsys):
+    import yaml
+
+    repo = tmp_path / "harness"
+    (repo / "providers").mkdir(parents=True)
+    for pid in ("coldcard", "jade", "sparrow", "spdk"):
+        (repo / "providers" / f"{pid}.yaml").write_text(yaml.safe_dump({
+            "id": pid,
+            "name": pid,
+            "kind": "library",
+            "checkout": pid,
+            "launch": {"module": f"sp_interop.providers.{pid}"},
+            "roles": ["judge"],
+        }, sort_keys=False))
+    vec_file = tmp_path / "vectors.json"
+    vec_file.write_text(json.dumps({
+        "version": "1.2.0",
+        "valid": [{"description": "v0", "task": "finalize", "psbt": base64.b64encode(_psbt()).decode()}],
+        "invalid": [],
+    }))
+    config = repo / "interop.yaml"
+    config.write_text(yaml.safe_dump({
+        "artifact_root": str(tmp_path / "artifacts"),
+        "checkouts": {pid: {"path": str(tmp_path / pid)} for pid in ("coldcard", "jade", "sparrow", "spdk")},
+    }))
+    monkeypatch.setattr(cli, "REPO_ROOT", repo)
+
+    for pid in ("coldcard", "jade", "sparrow", "spdk"):
+        code = cli.main([
+            "--config", str(config),
+            "vectors", "--vectors", str(vec_file),
+            "--compare-provider", f"{pid}@HEAD",
+        ])
+        assert code == 2
+        err = capsys.readouterr().err
+        assert f"sp-interop projects switch {pid}" in err
+        assert "vectors diff" in err
+
+
+def test_vectors_compare_provider_scriptable_emits_project_comparison(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import sys
+    import yaml
+
+    # Create a 2-commit git repo for a scriptable provider:
+    # commit 1 rejects the valid vector (fail), commit 2 accepts it (pass).
+    prov_repo = tmp_path / "script-prov"
+    prov_repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(prov_repo), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(prov_repo), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=str(prov_repo), check=True, capture_output=True)
+
+    (prov_repo / "verdict.txt").write_text("reject\n")
+    subprocess.run(["git", "add", "."], cwd=str(prov_repo), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "v1 rejects"], cwd=str(prov_repo), check=True, capture_output=True)
+    c1 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(prov_repo), check=True, capture_output=True, text=True).stdout.strip()
+
+    (prov_repo / "verdict.txt").write_text("accept\n")
+    subprocess.run(["git", "add", "."], cwd=str(prov_repo), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "v2 accepts"], cwd=str(prov_repo), check=True, capture_output=True)
+    c2 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(prov_repo), check=True, capture_output=True, text=True).stdout.strip()
+
+    shim = tmp_path / "script_shim.py"
+    shim.write_text("""
+import json, os, subprocess, sys
+from pathlib import Path
+
+checkout = Path(os.environ["SP_INTEROP_CHECKOUT"])
+verdict = (checkout / "verdict.txt").read_text().strip()
+rev = os.environ.get("SP_INTEROP_SOURCE_REVISION")
+if not rev and (checkout / ".git").exists():
+    done = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if done.returncode == 0:
+        rev = done.stdout.strip()
+impl = {"name": "script-prov", "version": verdict, "sourceRevision": rev, "artifactDigest": None}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    op, rid = req.get("operation"), req.get("id")
+    if op == "hello":
+        reply = {
+            "protocol": "sp-interop.provider/0.1",
+            "id": rid,
+            "implementation": impl,
+            "status": "ok",
+            "output": {
+                "capabilities": {
+                    "operations": ["hello", "judge"],
+                    "roles": ["judge"],
+                    "psbtVersions": [2],
+                    "scriptTypes": [],
+                    "features": [],
+                }
+            },
+        }
+    elif op == "judge":
+        reply = {
+            "protocol": "sp-interop.provider/0.1",
+            "id": rid,
+            "implementation": impl,
+            "status": "ok",
+            "output": {"verdict": verdict, "reason": f"verdict={verdict}"},
+        }
+    else:
+        reply = {
+            "protocol": "sp-interop.provider/0.1",
+            "id": rid,
+            "implementation": impl,
+            "status": "unsupported",
+            "error": {"class": "unsupported", "message": str(op)},
+        }
+    print(json.dumps(reply), flush=True)
+""")
+
+    vec_file = tmp_path / "vectors.json"
+    vec_file.write_text(json.dumps({
+        "version": "1.2.0",
+        "valid": [{"description": "single valid psbt", "task": "finalize", "psbt": base64.b64encode(_psbt()).decode()}],
+        "invalid": [],
+    }))
+
+    repo = tmp_path / "harness"
+    (repo / "providers").mkdir(parents=True)
+    (repo / "providers" / "script-prov.yaml").write_text(yaml.safe_dump({
+        "id": "script-prov",
+        "name": "Script Provider",
+        "kind": "library",
+        "checkout": "script-prov",
+        "launch": {
+            "argv": [sys.executable, str(shim)],
+            "env": {"SP_INTEROP_CHECKOUT": "{checkout}"},
+        },
+        "roles": ["judge"],
+    }, sort_keys=False))
+    config = repo / "interop.yaml"
+    config.write_text(yaml.safe_dump({
+        "artifact_root": str(tmp_path / "artifacts"),
+        "checkouts": {"script-prov": {"path": str(prov_repo)}},
+    }, sort_keys=False))
+    monkeypatch.setattr(cli, "REPO_ROOT", repo)
+
+    code = cli.main([
+        "--config", str(config),
+        "vectors",
+        "--vectors", str(vec_file),
+        "--provider", "script-prov",
+        "--compare-provider", f"script-prov@{c1}",
+        "--full-json",
+    ])
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    validate_vector_matrix(report)
+
+    comparison = report["comparison"]
+    assert comparison is not None
+    assert comparison["dimension"] == "project"
+    assert comparison["totals"]["improvements"] == 1
+    assert comparison["totals"]["regressions"] == 0
+    assert len(comparison["cell_changes"]) == 1
+    change = comparison["cell_changes"][0]
+    assert change["project"] == "script-prov"
+    assert change["before_status"] == "fail"
+    assert change["after_status"] == "pass"
+
+    # Real checkout on disk was never mutated (still at commit 2).
+    head_after = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(prov_repo), check=True, capture_output=True, text=True).stdout.strip()
+    assert head_after == c2
+    assert (prov_repo / "verdict.txt").read_text().strip() == "accept"
+
