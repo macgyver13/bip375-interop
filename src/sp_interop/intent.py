@@ -10,8 +10,8 @@ from typing import Sequence
 
 from embit.transaction import TransactionOutput
 
-from bip375_interop.psbt_maps import parse_psbt
-from bip375_interop.verification import VerificationError, expected_plain_output_script
+from sp_interop.core.psbt_maps import parse_psbt
+from sp_interop.core.invariants import VerificationError, expected_plain_output_script
 
 from .case import CaseSpec
 from .prevouts import Prevout

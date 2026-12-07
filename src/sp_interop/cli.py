@@ -12,11 +12,11 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bip375_interop.build import build
-from bip375_interop.checkouts import inspect_checkout
-from bip375_interop.config import load_config
-from bip375_interop.errors import ConfigurationError, InteropError
-from bip375_interop.fetch import fetch, plan_fetch
+from sp_interop.core.build import build
+from sp_interop.core.checkouts import inspect_checkout
+from sp_interop.core.config import load_config
+from sp_interop.core.errors import ConfigurationError, InteropError
+from sp_interop.core.fetch import fetch, plan_fetch
 
 from . import vectors as vector_tier
 from .impact import (

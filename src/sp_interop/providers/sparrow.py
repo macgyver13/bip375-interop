@@ -17,7 +17,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from bip375_interop.adapters.sparrow import SparrowCoordinatorAdapter, SparrowCoordinatorError
+from sp_interop.adapters.sparrow import SparrowCoordinatorAdapter, SparrowCoordinatorError
 
 from ..contract import ProviderRejected, serve
 from . import checkout_dir, decode_psbt, encode_psbt, hello, implementation, verdict

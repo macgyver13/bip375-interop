@@ -9,7 +9,7 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from bip375_interop.errors import InteropError
+from sp_interop.core.errors import InteropError
 
 
 class RevisionError(InteropError):

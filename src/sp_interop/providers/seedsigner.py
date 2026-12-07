@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from embit.base import EmbitError
 
-from bip375_interop.signer_worker import SeedSignerWorker, WorkerRequestError
-from bip375_interop.test_seeds import TEST_MNEMONICS
+from sp_interop.adapters.signer_worker import SeedSignerWorker, WorkerRequestError
+from sp_interop.core.test_seeds import TEST_MNEMONICS
 
 from ..contract import ProviderRejected, serve
 from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation

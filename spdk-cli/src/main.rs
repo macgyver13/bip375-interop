@@ -1,23 +1,19 @@
 //! Validate BIP-375 PSBT snapshots by finalizing, cryptographically
 //! verifying, and extracting each one.
 //!
-//! `finalize()` only assembles final_script_witness/final_script_sig from
-//! whatever signature bytes are present -- it does not check they are
-//! valid. `interpreter_check` is the step that actually runs rust-psbt's
-//! miniscript interpreter (Schnorr/ECDSA verification against the real
-//! sighash) against the finalized result. `extract_tx` is spdk's BIP-375
-//! Transaction Extractor: it recomputes every silent payment output script
-//! from the ECDH shares and DLEQ proofs, compares it with the PSBT, and then
-//! extracts the transaction. A MuSig2 PSBT is the exception, as in spdk: the
-//! Finalizer clears the participant shares that derivation needs, so it is
-//! extracted with rust-psbt's `Extractor` directly. No embit involved
-//! anywhere in this path.
+//! `finalize()` assembles final_script_witness/final_script_sig from the
+//! signature bytes present and runs rust-psbt's miniscript interpreter
+//! (Schnorr/ECDSA verification against the real sighash) against the finalized
+//! result. `extract_tx` is spdk's BIP-375 Transaction Extractor: it recomputes
+//! every silent payment output script from the ECDH shares and DLEQ proofs,
+//! compares it with the PSBT, and then extracts the transaction. No embit is
+//! involved anywhere in this path.
 //!
 //! Note: an input that already carries PSBT_IN_FINAL_SCRIPTWITNESS (0x08)
 //! is treated as already finalized, and `finalize()` passes that field
 //! through unchanged rather than rebuilding it from the raw signature
-//! field -- interpreter_check still verifies whatever ends up in the
-//! final witness either way, so this doesn't weaken the check.
+//! field; interpreter_check still verifies whatever ends up in the final
+//! witness either way.
 //!
 //! usage: spdk-cli <psbt>...
 //!        spdk-cli --finalized-psbt OUT --raw-tx OUT IN.psbt
@@ -37,7 +33,6 @@ fn process_one(path: &str, outputs: Option<(&str, &str)>) -> Result<(), String> 
     let secp = Secp256k1::new();
     let bytes = fs::read(path).map_err(|err| format!("read: {err}"))?;
     let psbt = Psbt::deserialize(&bytes).map_err(|err| format!("deserialize: {err}"))?;
-    let musig2 = is_musig2(&psbt);
     // finalize() also runs the interpreter check on every finalized input.
     let finalized = Finalizer::new(psbt)
         .map_err(|err| format!("finalize: {err}"))?
@@ -47,18 +42,10 @@ fn process_one(path: &str, outputs: Option<(&str, &str)>) -> Result<(), String> 
             format!("finalize: {}", errors.join("; "))
         })?;
     let finalized_bytes = finalized.serialize();
-    let tx = if musig2 {
-        finalized
-            .extractor(&SkipSpOutputCheck)
-            .map_err(|err| format!("extract_tx: {err}"))?
-            .extract_tx_with_fee_limit(psbt::extractor::MAX_FEE_RATE)
-            .map_err(|err| format!("extract_tx: {err}"))?
-    } else {
-        finalized
-            .psbt()
-            .extract_tx(&secp)
-            .map_err(|err| format!("extract_tx: {err}"))?
-    };
+    let tx = finalized
+        .psbt()
+        .extract_tx(&secp)
+        .map_err(|err| format!("extract_tx: {err}"))?;
     if let Some((finalized_path, tx_path)) = outputs {
         let tx_bytes = psbt_v2::bitcoin::consensus::serialize(&tx);
         fs::write(finalized_path, finalized_bytes)
@@ -66,25 +53,6 @@ fn process_one(path: &str, outputs: Option<(&str, &str)>) -> Result<(), String> 
         fs::write(tx_path, tx_bytes).map_err(|err| format!("write raw transaction: {err}"))?;
     }
     Ok(())
-}
-
-/// A MuSig2 PSBT's Finalizer clears the participant shares the silent payment
-/// output check needs, so its extraction skips that check (see the module docs).
-struct SkipSpOutputCheck;
-
-impl psbt_v2::SilentPaymentVerifier for SkipSpOutputCheck {
-    type Error = std::convert::Infallible;
-
-    fn verify(&self, _: &Psbt, _: &[usize]) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-/// PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS (BIP-373).
-fn is_musig2(psbt: &Psbt) -> bool {
-    psbt.inputs
-        .iter()
-        .any(|input| !input.musig2_participant_pubkeys.is_empty())
 }
 
 #[derive(serde::Deserialize)]

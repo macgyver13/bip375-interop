@@ -16,8 +16,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import bip375_interop
-from bip375_interop.adapters.caravan import CaravanCoordinatorAdapter, CaravanCoordinatorError
+from sp_interop.adapters.caravan import (
+    CaravanCoordinatorAdapter,
+    CaravanCoordinatorError,
+    _SCRIPT as VALIDATOR,
+)
 
 from sp_interop.contract import ProviderRejected, serve
 from sp_interop.providers import checked_psbt, encode_psbt, hello
@@ -25,7 +28,6 @@ from sp_interop.providers._judge import implementation, judge
 
 CHECKOUT_ENV = "CARAVAN_CHECKOUT"
 DIST = Path("packages/caravan-psbt/dist/index.js")
-VALIDATOR = Path(bip375_interop.__file__).resolve().parent / "caravan_validate.cjs"
 OPERATIONS = ("hello", "sp-create", "sp-resolve", "judge")
 SCRIPT_TYPES = ("p2wpkh", "p2tr-keypath")
 FEATURES = ()

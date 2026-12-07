@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 
 from .vectors import cell_project
 

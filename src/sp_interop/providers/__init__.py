@@ -1,7 +1,7 @@
 """Provider shims: one JSONL provider per implementation, run as ``python -m``.
 
 Every shim answers through ``sp_interop.contract.serve``. These helpers stay on
-the stdlib and ``bip375_interop.psbt_maps`` because the btclib shim runs under
+the stdlib and ``sp_interop.core.psbt_maps`` because the btclib shim runs under
 btclib-wallet's own venv, which has neither PyYAML nor embit.
 """
 
@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from bip375_interop.psbt_maps import parse_psbt
+from sp_interop.core.psbt_maps import parse_psbt
 
 from ..commitment import commitment
 from ..contract import ProviderRejected

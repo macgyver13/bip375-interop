@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, Callable, Mapping, Sequence
 
-from bip375_interop.errors import InteropError
-from bip375_interop.worker import WorkerClient
+from sp_interop.core.errors import InteropError
+from sp_interop.core.worker import WorkerClient
 
 PROTOCOL = "sp-interop.provider/0.1"
 STATUSES = ("ok", "unsupported", "rejected", "crashed", "timeout")

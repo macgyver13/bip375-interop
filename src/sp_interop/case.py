@@ -11,8 +11,8 @@ from typing import Any, Mapping
 
 import yaml
 
-from bip375_interop.errors import ConfigurationError
-from bip375_interop.test_seeds import TEST_MNEMONICS
+from sp_interop.core.errors import ConfigurationError
+from sp_interop.core.test_seeds import TEST_MNEMONICS
 
 from .recipients import MAX_LABEL, known_recipient_ids, recipient
 

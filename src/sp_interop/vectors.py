@@ -20,8 +20,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from embit.transaction import Transaction
 
-from bip375_interop.errors import InteropError
-from bip375_interop.psbt_maps import PsbtMap, parse_psbt
+from sp_interop.core.errors import InteropError
+from sp_interop.core.psbt_maps import PsbtMap, parse_psbt
 
 from . import findings as findings_module
 from .commitment import commitment

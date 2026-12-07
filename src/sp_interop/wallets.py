@@ -1,6 +1,6 @@
 """Input keys and scripts for participant seeds.
 
-Mirrors ``bip375_interop.coordinator.prepare_manifest``: BIP84 for p2wpkh, BIP86 for
+Follows standard BIP-375 test wallet derivation: BIP84 for p2wpkh, BIP86 for
 p2tr, coin type 1, account 0, external chain, index = input position in the case.
 """
 
@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from bip375_interop.errors import ConfigurationError
-from bip375_interop.test_seeds import mnemonic_for
+from sp_interop.core.errors import ConfigurationError
+from sp_interop.core.test_seeds import mnemonic_for
 
 _PURPOSE = {"p2wpkh": 84, "p2tr-keypath": 86}
 _HARDENED = 0x80000000

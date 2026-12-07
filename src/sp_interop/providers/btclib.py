@@ -1,7 +1,7 @@
 """btclib-wallet provider: coordinator, signer, finalizer, extractor, judge and receiver.
 
 Runs under btclib-wallet's own venv (manifest ``python: btclib``). Creation reuses
-``bip375_interop.btclib_coordinator``, the signer phases reuse
+``sp_interop.adapters.btclib_coordinator``, the signer phases reuse
 ``signer_worker.BtclibWorker``, and the judge mirrors ``btclib_validate``.
 """
 
@@ -20,8 +20,8 @@ from btclib_wallet.psbt import psbt as psbt_module
 from btclib_wallet.psbt import silent_payments as bip375
 from btclib_wallet.psbt.psbt import Psbt, extract_tx, finalize
 
-from bip375_interop.btclib_coordinator import create_psbt, resolve_psbt
-from bip375_interop.signer_worker import BtclibWorker, WorkerRequestError
+from sp_interop.adapters.btclib_coordinator import create_psbt, resolve_psbt
+from sp_interop.adapters.signer_worker import BtclibWorker, WorkerRequestError
 
 from ..contract import ProviderRejected, serve
 from . import checked_psbt, checkout_dir, decode_psbt, encode_psbt, fully_signed, hello, implementation, verdict

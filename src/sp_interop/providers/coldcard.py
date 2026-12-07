@@ -15,9 +15,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bip375_interop.adapters.coldcard import ColdcardAdapter
-from bip375_interop.test_seeds import TEST_MNEMONICS
-from bip375_interop.worker import WorkerClient, WorkerProtocolError
+from sp_interop.adapters.coldcard import ColdcardAdapter
+from sp_interop.core.test_seeds import TEST_MNEMONICS
+from sp_interop.core.worker import WorkerClient, WorkerProtocolError
 
 from ..contract import ProviderRejected, serve
 from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation

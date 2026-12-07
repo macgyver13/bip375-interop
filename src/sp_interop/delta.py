@@ -13,11 +13,11 @@ import os
 import tomllib
 from pathlib import Path
 
-from bip375_interop.checkouts import _git
-from bip375_interop.comparison import _uncommitted_git_files, compare_checkouts
-from bip375_interop.errors import CheckoutError
-from bip375_interop.models import Checkout, HarnessConfig
-from bip375_interop.stamp import StampError, changed_files, stamp_path
+from sp_interop.core.checkouts import _git
+from sp_interop.core.comparison import _uncommitted_git_files, compare_checkouts
+from sp_interop.core.errors import CheckoutError
+from sp_interop.core.models import Checkout, HarnessConfig
+from sp_interop.core.stamp import StampError, changed_files, stamp_path
 
 from .manifest import ProviderEntry, Registry
 from .providers.spdk import built_revisions

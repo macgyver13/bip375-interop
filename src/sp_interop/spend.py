@@ -28,9 +28,9 @@ from embit.util.secp256k1 import (
     ec_pubkey_tweak_mul,
 )
 
-from bip375_interop.fixtures import sp_spend_input
-from bip375_interop.test_seeds import mnemonic_for
-from bip375_interop.verification import expected_plain_output_script
+from sp_interop.core.invariants import sp_spend_input
+from sp_interop.core.test_seeds import mnemonic_for
+from sp_interop.core.invariants import expected_plain_output_script
 
 from .case import OutputSpec
 from .prevouts import Prevout

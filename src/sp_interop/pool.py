@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping
 
-from bip375_interop.errors import InteropError
+from sp_interop.core.errors import InteropError
 
 from .contract import ProviderClient, Result
 from .manifest import Registry, missing_roles

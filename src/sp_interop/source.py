@@ -6,7 +6,7 @@ differs from HEAD (jj-colocated checkouts). ``runs`` and ``runs_revision`` are w
 provider's hello reports, and are filled only when the caller ran hello.
 
 ``stale`` compares content, not times: each harness build writes a stamp beside its artifact
-(see bip375_interop.stamp), and the artifact is stale when its sources no longer match the
+(see sp_interop.core.stamp), and the artifact is stale when its sources no longer match the
 stamp. Without a stamp the artifact is untracked and ``stale`` is null. Libraries that run
 straight from their checkout are never stale.
 """
@@ -16,10 +16,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from bip375_interop.checkouts import KNOWN_BYPRODUCTS, inspect_checkout
-from bip375_interop.errors import CheckoutError
-from bip375_interop.models import Checkout
-from bip375_interop.stamp import Source, judge
+from sp_interop.core.checkouts import KNOWN_BYPRODUCTS, inspect_checkout
+from sp_interop.core.errors import CheckoutError
+from sp_interop.core.models import Checkout
+from sp_interop.core.stamp import Source, judge
 
 from .manifest import ProviderEntry, Registry, rust_target
 from .providers.spdk import built_revisions

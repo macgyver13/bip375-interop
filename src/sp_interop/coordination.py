@@ -1,6 +1,6 @@
 """Coordinator manifests for v2 cases.
 
-Mirrors ``bip375_interop.coordinator.prepare_manifest`` field for field, so the four
+Follows standard BIP-375 test wallet derivation field for field, so the four
 coordinator helpers read the same shape. The differences: txid, vout and the parent
 transaction come from a prevout backend, and recipients may be the v2 wallets
 ``rcpt-1`` and ``rcpt-2``, with BIP-352 labels on the spend key.
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from bip375_interop.verification import expected_plain_output_script
+from sp_interop.core.invariants import expected_plain_output_script
 
 from .case import CaseSpec
 from .prevouts import Prevout

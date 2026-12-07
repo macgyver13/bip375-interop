@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 
-from bip375_interop.psbt_maps import PsbtV2, parse_psbt
+from sp_interop.core.psbt_maps import PsbtV2, parse_psbt
 
 _FINAL_SEQUENCE = b"\xff\xff\xff\xff"
 

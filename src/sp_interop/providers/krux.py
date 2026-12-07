@@ -40,8 +40,8 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from bip375_interop.psbt_maps import PsbtMap, PsbtMergeError, merge_psbts, parse_psbt
-from bip375_interop.test_seeds import TEST_MNEMONICS
+from sp_interop.core.psbt_maps import PsbtMap, PsbtMergeError, merge_psbts, parse_psbt
+from sp_interop.core.test_seeds import TEST_MNEMONICS
 
 from ..contract import ProviderRejected, serve
 from . import checked_psbt, checkout_dir, encode_psbt, hello, implementation

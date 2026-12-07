@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bip375_interop.models import Scenario, SignerSpec
+from sp_interop.core.models import Scenario, SignerSpec
 
 from .case import CaseSpec
 

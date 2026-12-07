@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from bip375_interop.config import load_config
-from bip375_interop.errors import InteropError
+from sp_interop.core.config import load_config
+from sp_interop.core.errors import InteropError
 
 from .revisions import ResolvedRev, changed_files, export_tree, parse_target, resolve_revision
 from .vectors import hoist_task

@@ -29,7 +29,7 @@ from embit.networks import NETWORKS
 from embit.script import Script
 from embit.transaction import Transaction, TransactionInput, TransactionOutput
 
-from bip375_interop.errors import ConfigurationError, InteropError
+from sp_interop.core.errors import ConfigurationError, InteropError
 
 from .case import CaseSpec
 from .wallets import input_script

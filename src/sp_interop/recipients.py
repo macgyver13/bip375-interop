@@ -10,9 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 
-from bip375_interop.errors import ConfigurationError
-from bip375_interop.test_seeds import mnemonic_for
-from bip375_interop.verification import recipient_keys
+from sp_interop.core.errors import ConfigurationError
+from sp_interop.core.test_seeds import mnemonic_for
+from sp_interop.core.invariants import recipient_keys
 
 SCAN_PATH = "m/352'/1'/0'/1'/0"
 SPEND_PATH = "m/352'/1'/0'/0'/0"

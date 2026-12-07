@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 
 from . import vectors as vector_tier
 from .consumer import export_runner, export_vectors, find_flips, run_bips_runner

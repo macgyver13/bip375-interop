@@ -1,7 +1,7 @@
 """spdk provider: spdk-coordinator for create and resolve, spdk-cli for the rest.
 
 Both binaries are this harness's wrappers around the spdk / rust-psbt checkout
-(see ``bip375_interop.adapters.spdk``), built under the shared Rust target dir.
+(see ``sp_interop.adapters.spdk``), built under the shared Rust target dir.
 """
 
 from __future__ import annotations

@@ -10,7 +10,7 @@ from typing import Any, Iterable, Sequence
 
 import yaml
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 
 CLASSES = (
     "judge-split", "all-judges-reject", "provider-error", "invariant-violation",

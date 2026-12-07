@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 import yaml
 
-from bip375_interop.errors import ConfigurationError
+from sp_interop.core.errors import ConfigurationError
 
 from .case import CaseSpec
 

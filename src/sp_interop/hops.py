@@ -17,13 +17,13 @@ from typing import Any, Callable, Mapping, Sequence
 
 from embit.base import EmbitError
 
-from bip375_interop.coordinator import assert_created_inputs, assert_resolution_preserves_signatures
-from bip375_interop.engine import _assert_phase_contract
-from bip375_interop.errors import ConfigurationError, InteropError
-from bip375_interop.psbt_maps import DiffSummary, PsbtMap, PsbtV2, merge_psbts, parse_psbt, semantic_diff
-from bip375_interop.suites import scenario_rounds
-from bip375_interop.test_seeds import mnemonic_for
-from bip375_interop.verification import VerificationError, require_input_utxos
+from sp_interop.core.invariants import assert_created_inputs, assert_resolution_preserves_signatures
+from sp_interop.core.invariants import _assert_phase_contract
+from sp_interop.core.errors import ConfigurationError, InteropError
+from sp_interop.core.psbt_maps import DiffSummary, PsbtMap, PsbtV2, merge_psbts, parse_psbt, semantic_diff
+from sp_interop.core.suites import scenario_rounds
+from sp_interop.core.test_seeds import mnemonic_for
+from sp_interop.core.invariants import VerificationError, require_input_utxos
 
 from . import legacy
 from .case import COORDINATOR, CaseSpec

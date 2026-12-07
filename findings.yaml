@@ -31,7 +31,7 @@ rules:
     status: known
     title: "libwally rejects a PSBT with unresolved outputs"
     detail: "libwally's native parser refuses a PSBT whose silent payment outputs are still unresolved. The harness allows this as known native behaviour."
-    reference: src/bip375_interop/interop_lab.py (libwally-rejects-unresolved, the native-parse allowance); interop-lab/README.md
+    reference: src/sp_interop/providers/psbtlab.py (libwally-rejects-unresolved, the native-parse allowance); interop-lab/README.md
   - id: libwally-drops-zero-tx-modifiable
     class: judge-split
     provider: psbtlab-libwally
@@ -39,7 +39,7 @@ rules:
     status: known
     title: "libwally drops the zero tx modifiable flags"
     detail: "A parse and re-serialize round trip through libwally drops the transaction modifiable flags when they are zero. The harness counts this as a known change."
-    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
+    reference: src/sp_interop/providers/psbtlab.py (_known_roundtrip_change); interop-lab/README.md
   - id: libwally-drops-taproot-sighash-all
     class: judge-split
     provider: psbtlab-libwally
@@ -55,7 +55,7 @@ rules:
     status: known
     title: "libwally drops SIGHASH_DEFAULT on taproot inputs"
     detail: "A round trip through libwally loses the SIGHASH_DEFAULT sighash type on taproot inputs. The harness counts this as a known change."
-    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
+    reference: src/sp_interop/providers/psbtlab.py (_known_roundtrip_change); interop-lab/README.md
   - id: rust-psbt-v2-adds-empty-script
     class: judge-split
     provider: psbtlab-rust-psbt-v2
@@ -63,4 +63,4 @@ rules:
     status: known
     title: "rust-psbt v2 adds an empty script on round trip"
     detail: "A PSBTv2 round trip through rust-psbt adds an empty script field. The harness counts this as a known change."
-    reference: src/bip375_interop/interop_lab.py (_known_roundtrip_change); interop-lab/README.md
+    reference: src/sp_interop/providers/psbtlab.py (_known_roundtrip_change); interop-lab/README.md
