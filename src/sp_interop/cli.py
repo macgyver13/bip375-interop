@@ -44,6 +44,20 @@ from .hops import TX_VERIFY, judge_ids, run_case
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles
 from .pool import Pool
 from .prevouts import backend_for
+from .projects import (
+    projects_build,
+    projects_check,
+    projects_init,
+    projects_revisions,
+    projects_status,
+    projects_switch,
+    render_build_text,
+    render_check_text,
+    render_init_text,
+    render_revisions_text,
+    render_status_text,
+    render_switch_text,
+)
 from .source import source_of
 from .report import build_report, validate_report, write_report, write_vector_matrix
 
@@ -128,7 +142,54 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--psbtlab", action="store_true",
                         help="also load the opt-in psbt-lab bridge providers")
     commands = parser.add_subparsers(dest="command", required=True)
-    providers = commands.add_parser("providers", help="list providers and their installed state")
+    projects = commands.add_parser("projects", help="inspect, build, switch, and check projects")
+    projects_commands = projects.add_subparsers(dest="projects_command", required=True)
+    p_status = projects_commands.add_parser(
+        "status", help="show installed state, checkout vs tested revision, and stale builds")
+    p_status.add_argument("ids", nargs="*", metavar="ID",
+                          help="optional project or checkout IDs (default: all providers)")
+    p_status.add_argument("--hello", action="store_true",
+                          help="start each installed provider and verify hello capabilities")
+    p_status.add_argument("--json", action="store_true")
+    p_build = projects_commands.add_parser(
+        "build", help="build project artifacts and refresh content-addressed build stamps")
+    p_build.add_argument("ids", nargs="*", metavar="ID", help="buildable project ID(s)")
+    p_build.add_argument("--all", dest="build_all", action="store_true",
+                         help="build all buildable projects with present checkouts")
+    p_build.add_argument("--json", action="store_true")
+    p_build.add_argument("--progress-json", action="store_true",
+                         help="stream build_log NDJSON events on stderr")
+    p_revs = projects_commands.add_parser(
+        "revisions", help="list selectable branches, bookmarks, tags, PR refs, and commits")
+    p_revs.add_argument("id", metavar="ID", help="project or checkout ID (or alias like bips, generator)")
+    p_revs.add_argument("--limit", type=int, default=25, metavar="N",
+                        help="maximum number of revisions to return (default: 25)")
+    p_revs.add_argument("--json", action="store_true")
+    p_switch = projects_commands.add_parser(
+        "switch", help="switch a project checkout to a revision and optionally rebuild")
+    p_switch.add_argument("id", metavar="ID", help="project or checkout ID")
+    p_switch.add_argument("rev", metavar="REV", help="branch, bookmark, tag, change ID, or commit SHA")
+    p_switch.add_argument("--build", dest="do_build", action="store_true",
+                          help="rebuild the project after switching")
+    p_switch.add_argument("--force", action="store_true",
+                          help="switch even if the working tree has uncommitted changes")
+    p_switch.add_argument("--json", action="store_true")
+    p_switch.add_argument("--progress-json", action="store_true",
+                          help="stream build_log NDJSON events on stderr when --build is set")
+    p_check = projects_commands.add_parser(
+        "check", help="Level 0 provider verification (manifest, hello, revision, vector smoke)")
+    p_check.add_argument("target", metavar="ID_OR_MANIFEST",
+                         help="provider ID or path to a provider manifest YAML")
+    p_check.add_argument("--json", action="store_true")
+    p_init = projects_commands.add_parser("init", help="fetch and build baseline kit checkouts")
+    p_init.add_argument("--kit", action="store_true",
+                        help="initialize baseline kit checkouts (default behavior)")
+    p_init.add_argument("--dry-run", action="store_true",
+                        help="print the fetch and build plan without running it")
+    p_init.add_argument("--in-place", action="store_true",
+                        help="clone into the configured checkout paths instead of .checkouts/")
+    p_init.add_argument("--json", action="store_true")
+    providers = commands.add_parser("providers", help="compatibility alias for `projects status`")
     providers.add_argument("--json", action="store_true")
     providers.add_argument("--hello", action="store_true",
                            help="start each installed provider and show its capabilities")
@@ -169,7 +230,7 @@ def _parser() -> argparse.ArgumentParser:
     v_run.add_argument("--baseline", dest="compare", metavar="REPORT",
                        help="alias for --compare")
     v_run.add_argument("--compare-provider", metavar="ID@REV",
-                       help="compare two revisions of one project on the same vector set (Phase 3)")
+                       help="compare the current project revision against baseline ID@REV on the same vector set")
     v_run.add_argument("--section", action="extend", nargs="+", metavar="SECTION",
                        help="filter sections: valid, invalid, workflow (repeatable or comma-separated)")
     v_run.add_argument("--task", action="extend", nargs="+", metavar="TASK",
@@ -802,8 +863,6 @@ def _rules() -> tuple:
 
 
 def _vectors(registry: Registry, args: argparse.Namespace) -> int:
-    if args.compare_provider:
-        raise ConfigurationError("--compare-provider is planned for Phase 3 and not yet implemented")
     providers = _split_csv(args.provider)
     roles = _split_csv(args.role)
     sections = _split_csv(args.section)
@@ -821,6 +880,7 @@ def _vectors(registry: Registry, args: argparse.Namespace) -> int:
         tasks=tasks,
         spec=args.spec,
         compare=args.compare,
+        compare_provider=args.compare_provider,
         judges_only=args.judges_only,
         rules=_rules(),
         artifacts_dir=artifacts_dir,
@@ -1015,8 +1075,73 @@ def _compare(args: argparse.Namespace) -> int:
     return 1 if result["different"] or not result["shared"] else 0
 
 
+def _projects(args: argparse.Namespace) -> int:
+    sub = args.projects_command
+    if sub == "init":
+        payload, code = projects_init(
+            REPO_ROOT,
+            args.config,
+            dry_run=args.dry_run,
+            in_place=args.in_place,
+        )
+        print(json.dumps(payload, indent=2) if args.json else render_init_text(payload))
+        return code
+
+    config = load_config(args.config)
+    if args.allow_dirty:
+        config = replace(config, allow_dirty=True)
+    registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
+
+    if sub == "status":
+        payload = projects_status(registry, args.ids, run_hello=args.hello)
+        print(json.dumps(payload, indent=2) if args.json else render_status_text(payload))
+        return 0
+    if sub == "build":
+        emit = _progress if args.progress_json else None
+        payload, code = projects_build(
+            registry,
+            args.ids,
+            build_all=args.build_all,
+            progress=emit,
+        )
+        print(json.dumps(payload, indent=2) if args.json else render_build_text(payload))
+        return code
+    if sub == "revisions":
+        payload = projects_revisions(registry, args.id, limit=args.limit)
+        print(json.dumps(payload, indent=2) if args.json else render_revisions_text(payload))
+        return 0
+    if sub == "switch":
+        emit = _progress if args.progress_json else None
+        payload, code = projects_switch(
+            registry,
+            args.id,
+            args.rev,
+            do_build=args.do_build,
+            force=args.force,
+            progress=emit,
+        )
+        print(json.dumps(payload, indent=2) if args.json else render_switch_text(payload))
+        return code
+    if sub == "check":
+        payload, code = projects_check(
+            registry,
+            args.target,
+            rules=_rules(),
+            artifacts_dir=registry.config.artifact_root / "v2",
+        )
+        print(json.dumps(payload, indent=2) if args.json else render_check_text(payload))
+        return code
+    raise ConfigurationError(f"unknown projects subcommand {sub!r}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(_normalize_vectors_argv(argv))
+    if args.command == "projects":
+        try:
+            return _projects(args)
+        except InteropError as exc:
+            print(f"sp-interop: {exc}", file=sys.stderr)
+            return 2
     if args.command == "vectors":
         if args.vectors_command == "diff":
             return _vectors_diff(args)

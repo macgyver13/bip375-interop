@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 from dataclasses import replace
@@ -20,7 +21,7 @@ from sp_interop.core.errors import ConfigurationError
 
 from . import vectors as vector_tier
 from .consumer import export_runner, export_vectors, find_flips, run_bips_runner
-from .manifest import Registry
+from .manifest import ProviderEntry, Registry
 from .report import (
     CELL_STATUSES,
     LEGACY_REPORT_SCHEMA as LEGACY_SCHEMA,
@@ -29,12 +30,13 @@ from .report import (
     validate_vector_matrix,
     write_vector_matrix,
 )
-from .revisions import ResolvedRev, parse_target
+from .revisions import ResolvedRev, export_tree, parse_target, resolve_revision
 from .roles import Role
 
 DEFAULT_SPEC = f"{vector_tier.REFERENCE}@master@origin"
 FAILING_STATUSES = ("fail", "error")
 CHECKOUT_NAMES = ("bips", "generator", "bip375-reference", "bip375-test-generator")
+COMPILED_PROVIDERS = frozenset({"coldcard", "jade", "sparrow", "spdk"})
 
 _LEGACY_AGREEMENT_MAP = {
     "agree": "pass",
@@ -104,6 +106,126 @@ def pin_reference(
     checkouts = dict(registry.config.checkouts)
     checkouts[vector_tier.REFERENCE] = replace(checkouts[vector_tier.REFERENCE], path=tree)
     return replace(registry, config=replace(registry.config, checkouts=checkouts)), resolved
+
+
+def parse_provider_target(target: str, registry: Registry) -> tuple[str, str]:
+    """Parse ``ID@REV`` for ``--compare-provider`` and validate that ephemeral comparison is supported."""
+
+    if "@" not in target:
+        raise ConfigurationError(
+            f"--compare-provider must have the form ID@REV (e.g. embit@HEAD~1), got {target!r}"
+        )
+    raw_id, rev = target.split("@", 1)
+    raw_id, rev = raw_id.strip(), rev.strip()
+    if not raw_id or not rev:
+        raise ConfigurationError(
+            f"--compare-provider must have the form ID@REV (e.g. embit@HEAD~1), got {target!r}"
+        )
+    provider_id = vector_tier.REFERENCE if raw_id == "bips" else raw_id
+    entry = registry.get(provider_id)
+    if provider_id in COMPILED_PROVIDERS:
+        raise ConfigurationError(
+            f"provider {provider_id!r} requires a compiled build and cannot be evaluated from an "
+            f"ephemeral revision export; use 'sp-interop projects switch {provider_id} {rev} --build' "
+            "and 'sp-interop vectors diff' instead"
+        )
+    if provider_id == "seedsigner":
+        raise ConfigurationError(
+            "provider 'seedsigner' currently executes embit from the harness venv rather than "
+            "seedsigner checkout code; use '--compare-provider embit@<rev>' instead"
+        )
+    if not entry.installed:
+        raise ConfigurationError(f"provider {provider_id!r} is not installed: {entry.reason}")
+    checkout_name = entry.manifest.checkout
+    if checkout_name is None or checkout_name not in registry.config.checkouts:
+        raise ConfigurationError(f"provider {provider_id!r} has no configured repository checkout")
+    return provider_id, rev
+
+
+def _prepare_ephemeral_provider(provider_id: str, orig_path: Path, export_dir: Path, resolved: ResolvedRev) -> None:
+    """Attach non-tracked runtime dependencies (venv/submodules) to an ephemeral provider export."""
+
+    if provider_id == "btclib":
+        venv = orig_path / ".venv"
+        target_venv = export_dir / ".venv"
+        if venv.exists() and not target_venv.exists():
+            target_venv.symlink_to(venv.resolve())
+    elif provider_id == "krux":
+        vendored = export_dir / "vendor" / "embit" / "src" / "embit" / "silent_payments" / "psbt.py"
+        if not vendored.is_file():
+            orig_vendor = orig_path / "vendor" / "embit"
+            if orig_vendor.is_dir():
+                sub_dir = export_dir / "vendor" / "embit"
+                # Export the submodule commit recorded at resolved.commit_id if reachable, else symlink.
+                tree_out = subprocess.run(
+                    ["git", "-C", str(orig_path), "ls-tree", resolved.commit_id, "vendor/embit"],
+                    capture_output=True, text=True, check=False,
+                )
+                sub_commit = None
+                if tree_out.returncode == 0 and tree_out.stdout.strip():
+                    parts = tree_out.stdout.strip().split()
+                    if len(parts) >= 3:
+                        sub_commit = parts[2]
+                exported_sub = False
+                if sub_commit:
+                    try:
+                        sub_rev = resolve_revision(orig_vendor, sub_commit, "krux/vendor/embit")
+                        export_tree(sub_rev, sub_dir)
+                        exported_sub = True
+                    except Exception:  # noqa: BLE001
+                        exported_sub = False
+                if not exported_sub:
+                    if sub_dir.is_dir():
+                        try:
+                            sub_dir.rmdir()
+                        except OSError:
+                            pass
+                    if not sub_dir.exists():
+                        sub_dir.parent.mkdir(parents=True, exist_ok=True)
+                        sub_dir.symlink_to(orig_vendor.resolve())
+    elif provider_id == "caravan":
+        dist = export_dir / "packages" / "caravan-psbt" / "dist" / "index.js"
+        if not dist.is_file():
+            raise ConfigurationError(
+                f"provider 'caravan' requires compiled packages/caravan-psbt/dist/index.js "
+                f"(not tracked in git at {resolved.revision_spec}); use "
+                f"'sp-interop projects switch caravan {resolved.revision_spec} --build' "
+                "and 'sp-interop vectors diff' instead"
+            )
+
+
+def pin_provider(
+    registry: Registry,
+    provider_id: str,
+    rev: str,
+    tmp_root: Path,
+) -> tuple[Registry, ResolvedRev]:
+    """Return a registry with ``provider_id`` pointing at an ephemeral export of ``rev``."""
+
+    entry = registry.get(provider_id)
+    checkout_name = entry.manifest.checkout
+    assert checkout_name is not None
+    orig_checkout = registry.config.checkouts[checkout_name]
+    resolved = resolve_revision(orig_checkout.path, rev, checkout_name)
+    export_dir = tmp_root / f"provider_{provider_id}_{resolved.commit_id[:12]}"
+    if not export_dir.exists():
+        export_tree(resolved, export_dir)
+    _prepare_ephemeral_provider(provider_id, orig_checkout.path, export_dir, resolved)
+
+    checkouts = dict(registry.config.checkouts)
+    checkouts[checkout_name] = replace(orig_checkout, path=export_dir)
+    new_env = dict(entry.manifest.launch.env)
+    new_env["SP_INTEROP_SOURCE_REVISION"] = resolved.commit_id
+    new_launch = replace(entry.manifest.launch, env=new_env)
+    new_manifest = replace(entry.manifest, launch=new_launch)
+    new_providers = dict(registry.providers)
+    new_providers[provider_id] = ProviderEntry(new_manifest, True, None)
+    new_registry = replace(
+        registry,
+        config=replace(registry.config, checkouts=checkouts),
+        providers=new_providers,
+    )
+    return new_registry, resolved
 
 
 def psbt_digests(vectors: Mapping[str, Any]) -> dict[str, str]:
@@ -418,8 +540,14 @@ def _run_single(
     rules: Sequence = (),
     artifacts_dir: Path | None = None,
     progress: Callable[[dict[str, Any]], None] | None = None,
+    preserve_reference: bool = False,
+    vector_checkout_paths: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
-    checkout_paths = {name: item.path for name, item in registry.config.checkouts.items()}
+    checkout_paths = (
+        dict(vector_checkout_paths)
+        if vector_checkout_paths is not None
+        else {name: item.path for name, item in registry.config.checkouts.items()}
+    )
     with tempfile.TemporaryDirectory(prefix="vectors_") as tmp:
         tmp_root = Path(tmp)
         source_kind = "file"
@@ -434,7 +562,7 @@ def _run_single(
             source_target = vectors
             source_checkout = resolved.checkout_name
             source_commit = resolved.commit_id
-            if spec is None:
+            if spec is None and not preserve_reference:
                 spec = (
                     f"{vector_tier.REFERENCE}@{resolved.commit_id}"
                     if resolved.checkout_name == vector_tier.REFERENCE
@@ -446,7 +574,7 @@ def _run_single(
                 raise vector_tier.VectorError(f"vectors file does not exist: {path}")
         spec_block = None
         run_registry = registry
-        if spec is not None:
+        if spec is not None and not preserve_reference:
             run_registry, spec_rev = pin_reference(registry, spec, checkout_paths, tmp_root)
             spec_block = {"target": spec, "commit": spec_rev.commit_id}
         for warning in warnings:
@@ -493,6 +621,7 @@ def run_vectors(
     tasks: Sequence[str] | None = None,
     spec: str | None = None,
     compare: str | Path | None = None,
+    compare_provider: str | None = None,
     baseline: Mapping[str, Any] | None = None,
     subjects: Sequence[str] | None = None,
     judges: Sequence[str] | None = None,
@@ -502,17 +631,58 @@ def run_vectors(
     progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run the unified vector matrix on a path or target, optionally comparing against
-    a baseline report, file, or ``checkout@rev`` target."""
+    a baseline report, vector file/target, or another revision of one provider."""
+
+    if compare_provider is not None and (compare is not None or baseline is not None):
+        raise ConfigurationError("cannot combine --compare with --compare-provider")
 
     before_report: Mapping[str, Any] | None = baseline
-    if before_report is None and compare is not None:
+    dimension: str | None = None
+    effective_providers = list(providers) if providers is not None else None
+
+    if compare_provider is not None:
+        provider_id, rev = parse_provider_target(compare_provider, registry)
+        dimension = "project"
+        if effective_providers is None:
+            effective_providers = [provider_id]
+        elif provider_id not in effective_providers:
+            effective_providers.append(provider_id)
+        orig_checkout_paths = {name: item.path for name, item in registry.config.checkouts.items()}
+        with tempfile.TemporaryDirectory(prefix="compare_provider_") as tmp:
+            pinned_registry, resolved = pin_provider(registry, provider_id, rev, Path(tmp))
+            before_report = _run_single(
+                pinned_registry,
+                vectors,
+                providers=effective_providers,
+                roles=roles,
+                sections=sections,
+                tasks=tasks,
+                spec=spec,
+                subjects=subjects,
+                judges=judges,
+                judges_only=judges_only,
+                rules=rules,
+                artifacts_dir=artifacts_dir,
+                preserve_reference=(provider_id == vector_tier.REFERENCE),
+                vector_checkout_paths=orig_checkout_paths,
+            )
+        if provider_id in before_report.get("projects", {}):
+            proj_meta = before_report["projects"][provider_id]
+            if isinstance(proj_meta.get("checkout"), dict):
+                proj_meta["checkout"]["head_revision"] = resolved.commit_id
+                proj_meta["checkout"]["dirty"] = False
+            if isinstance(proj_meta.get("implementation"), dict) and not proj_meta["implementation"].get("source_revision"):
+                proj_meta["implementation"]["source_revision"] = resolved.commit_id
+        if artifacts_dir is not None:
+            write_vector_matrix(artifacts_dir / before_report["run_id"], before_report)
+    elif before_report is None and compare is not None:
         if is_report_file(compare):
             before_report = load_vector_report(Path(compare))
         else:
             before_report = _run_single(
                 registry,
                 str(compare),
-                providers=providers,
+                providers=effective_providers,
                 roles=roles,
                 sections=sections,
                 tasks=tasks,
@@ -529,7 +699,7 @@ def run_vectors(
     report = _run_single(
         registry,
         vectors,
-        providers=providers,
+        providers=effective_providers,
         roles=roles,
         sections=sections,
         tasks=tasks,
@@ -543,7 +713,7 @@ def run_vectors(
     )
 
     if before_report is not None:
-        comparison = diff_matrices(before_report, report)
+        comparison = diff_matrices(before_report, report, dimension=dimension)
         report["comparison"] = comparison
         if comparison["totals"]["regressions"] > 0:
             report["exit_code"] = 1
