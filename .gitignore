@@ -1,7 +1,6 @@
 /.venv/
 /.pytest_cache/
 /artifacts/
-/build-cache/
 __pycache__/
 *.py[cod]
 /interop.yaml
@@ -9,12 +8,8 @@ __pycache__/
 /spdk-coordinator/target/
 /tx-verify/target/
 /desktop/*.app/
-/desktop/*.iconset/
-/desktop/*.icns
 /sparrow-coordinator/build/
 /sparrow-coordinator/.gradle/
-/sparrow-coordinator/target/
-/.checkouts/
 interop.fetched.yaml
-/cargo-dev-patch.toml
 /uv.lock
+.DS_Store
