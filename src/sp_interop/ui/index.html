@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BIP-375 Interop</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <rect x="2" y="2" width="20" height="20" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="8" cy="8" r="2" fill="currentColor"/>
+            <circle cx="16" cy="8" r="2" fill="currentColor"/>
+            <circle cx="12" cy="16" r="2.2" fill="#3b82f6"/>
+            <path d="M9.6 9.1L11.1 14M14.4 9.1L12.9 14M10 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+          <span class="brand-title">BIP-375 Interop</span>
+          <span id="app-version" class="version-pill">v0.2.0</span>
+        </div>
+        <nav class="tabs" role="tablist" aria-label="Primary workflows">
+          <button class="tab-btn active" role="tab" aria-selected="true" data-tab="vectors">Vectors</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="interop">Interop</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="projects">Projects</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <label class="toggle-control" title="Pass --allow-dirty to CLI runs when checkouts have uncommitted edits">
+          <input type="checkbox" id="allow-dirty-toggle">
+          <span>Allow dirty checkouts</span>
+        </label>
+        <div id="job-pill" class="job-pill idle">
+          <span class="job-dot"></span>
+          <span id="job-pill-text">Idle</span>
+        </div>
+        <button id="job-log-toggle" class="btn btn-ghost btn-sm" type="button">Log</button>
+        <button id="job-cancel-btn" class="btn btn-danger btn-sm hidden" type="button">Cancel</button>
+      </div>
+    </header>
+
+    <div id="toast-banner" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <section id="job-log-drawer" class="job-log-drawer hidden">
+      <div class="job-log-header">
+        <div>
+          <strong>Live Job Output</strong>
+          <span id="job-log-meta" class="muted mono"></span>
+        </div>
+        <div class="row-actions">
+          <button id="job-log-clear" class="btn btn-ghost btn-xs" type="button">Clear</button>
+          <button id="job-log-close" class="btn btn-ghost btn-xs" type="button">Hide</button>
+        </div>
+      </div>
+      <pre id="job-log-output" class="job-log-output mono"></pre>
+    </section>
+
+    <main class="main-content">
+      <!-- ==================== TAB 1: VECTORS ==================== -->
+      <section id="tab-vectors" class="tab-panel active">
+        <div class="card config-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2>Evaluate Test Vectors</h2>
+              <span class="muted">Run a vector revision across projects or compare two revisions / saved runs.</span>
+            </div>
+            <button id="vectors-config-toggle" class="btn btn-ghost btn-xs" type="button">Collapse</button>
+          </div>
+          <div id="vectors-config-body" class="config-body">
+            <div class="form-grid-4">
+              <div class="field">
+                <label for="vec-source-select">Vector Source</label>
+                <select id="vec-source-select">
+                  <option value="">Working checkout (default bips)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="vec-source-custom">Target or Path Override</label>
+                <input id="vec-source-custom" type="text" class="mono" placeholder="e.g. bips@2324@pr or /path/to/vectors.json">
+              </div>
+              <div class="field">
+                <label for="vec-spec-select">Spec Revision (Reference Judge)</label>
+                <select id="vec-spec-select">
+                  <option value="">Default (match source or master)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="vec-compare-select">Compare With (During Run)</label>
+                <select id="vec-compare-select">
+                  <option value="">None</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid-3 mt-sm">
+              <div class="field">
+                <label for="vec-compare-provider">Compare Provider Revision (Optional)</label>
+                <input id="vec-compare-provider" type="text" class="mono" placeholder="id@rev, e.g. btclib@HEAD~1">
+              </div>
+              <div class="field field-span-2">
+                <div class="field-label-row">
+                  <label>Projects</label>
+                  <div class="chip-bar">
+                    <button type="button" class="chip active" data-vec-preset="all">All</button>
+                    <button type="button" class="chip" data-vec-preset="judges">Judges only</button>
+                    <button type="button" class="chip" data-vec-preset="signers">Signers only</button>
+                  </div>
+                </div>
+                <div id="vec-project-checkboxes" class="checkbox-grid"></div>
+              </div>
+            </div>
+
+            <div class="config-footer">
+              <div class="inline-diff-bar">
+                <span class="muted label-inline">Instant Diff (No Rerun):</span>
+                <select id="vec-diff-before" aria-label="Before vector run"></select>
+                <span class="muted">to</span>
+                <select id="vec-diff-after" aria-label="After vector run"></select>
+                <button id="vec-diff-now-btn" class="btn btn-secondary btn-sm" type="button">Diff Saved Runs</button>
+              </div>
+              <div class="row-actions">
+                <button id="vec-run-btn" class="btn btn-primary" type="button">Run Vectors</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="run-bar">
+          <div class="run-bar-left">
+            <label for="vec-run-select" class="label-inline">Saved Vector Run</label>
+            <select id="vec-run-select" class="run-select mono"></select>
+            <button id="vec-runs-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+          <div class="row-actions">
+            <button id="vec-copy-md-btn" class="btn btn-secondary btn-sm" type="button" disabled>Copy Markdown</button>
+            <button id="vec-download-md-btn" class="btn btn-ghost btn-sm" type="button" disabled>Download .md</button>
+          </div>
+        </div>
+
+        <div id="vec-summary-bar" class="card summary-card hidden"></div>
+
+        <div id="vec-comparison-panel" class="card comparison-card hidden"></div>
+
+        <div id="vec-matrix-card" class="card matrix-card hidden">
+          <div class="matrix-toolbar">
+            <div class="chip-bar" id="vec-status-filters">
+              <button type="button" class="chip active" data-status-filter="all">All</button>
+              <button type="button" class="chip" data-status-filter="failures">Failures only</button>
+              <button type="button" class="chip" data-status-filter="disagreements">Disagreements only</button>
+            </div>
+            <div class="matrix-toolbar-right">
+              <select id="vec-section-filter" aria-label="Filter by section">
+                <option value="all">All sections</option>
+                <option value="valid">valid</option>
+                <option value="invalid">invalid</option>
+                <option value="workflow">workflow</option>
+              </select>
+              <input id="vec-search-input" type="search" placeholder="Search vector id, description, task, reason...">
+              <span id="vec-row-count" class="muted mono"></span>
+            </div>
+          </div>
+          <div class="matrix-scroll">
+            <table id="vec-matrix-table" class="matrix-table"></table>
+          </div>
+        </div>
+
+        <div id="vec-empty-state" class="card empty-state">
+          <p>No saved vector runs found yet. Configure a source above and click <strong>Run Vectors</strong>.</p>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: INTEROP ==================== -->
+      <section id="tab-interop" class="tab-panel">
+        <div class="card config-card">
+          <div class="card-header">
+            <div class="segmented" role="tablist" aria-label="Interop run mode">
+              <button type="button" class="seg-btn active" data-interop-mode="gate">Test One Project (Gate)</button>
+              <button type="button" class="seg-btn" data-interop-mode="custom">Custom Chain / Pinned Case</button>
+            </div>
+            <button id="interop-config-toggle" class="btn btn-ghost btn-xs" type="button">Collapse</button>
+          </div>
+
+          <div id="interop-config-body" class="config-body">
+            <!-- Gate mode -->
+            <div id="interop-gate-form">
+              <div class="form-grid-4">
+                <div class="field">
+                  <label for="gate-project-select">Project Under Test</label>
+                  <select id="gate-project-select"></select>
+                </div>
+                <div class="field">
+                  <label for="gate-budget-input">Time Budget</label>
+                  <input id="gate-budget-input" type="text" class="mono" value="10m" placeholder="e.g. 90s, 10m">
+                </div>
+                <div class="field">
+                  <label>Prevout Backend</label>
+                  <div class="segmented segmented-sm" id="gate-chain-seg">
+                    <button type="button" class="seg-btn active" data-chain="offline">Offline</button>
+                    <button type="button" class="seg-btn" data-chain="regtest">Regtest</button>
+                  </div>
+                </div>
+                <div class="field field-center">
+                  <label class="toggle-control">
+                    <input type="checkbox" id="gate-spend-toggle">
+                    <span>BIP-376 spend cases only</span>
+                  </label>
+                </div>
+              </div>
+              <div class="config-footer">
+                <div class="muted">Generates pairwise partner cases for the selected project.</div>
+                <div class="row-actions">
+                  <button id="gate-preview-btn" class="btn btn-secondary" type="button">Preview Cases</button>
+                  <button id="gate-run-btn" class="btn btn-primary" type="button">Run Gate</button>
+                </div>
+              </div>
+              <div id="gate-preview-box" class="preview-box hidden"></div>
+            </div>
+
+            <!-- Custom chain / pinned case mode -->
+            <div id="interop-custom-form" class="hidden">
+              <div class="custom-split">
+                <div class="subpanel">
+                  <h3>Run Saved or Pinned Case YAML</h3>
+                  <div class="field mt-xs">
+                    <label for="interop-case-select">Case Spec</label>
+                    <select id="interop-case-select" class="mono"></select>
+                  </div>
+                  <div id="interop-case-preview" class="case-meta-box mono"></div>
+                  <div class="config-footer mt-sm">
+                    <div class="segmented segmented-sm" id="case-chain-seg">
+                      <button type="button" class="seg-btn active" data-chain="offline">Offline</button>
+                      <button type="button" class="seg-btn" data-chain="regtest">Regtest</button>
+                    </div>
+                    <button id="interop-run-case-btn" class="btn btn-primary btn-sm" type="button">Run Selected Case</button>
+                  </div>
+                </div>
+
+                <div class="subpanel">
+                  <h3>Assemble Custom Role Chain</h3>
+                  <div class="form-grid-3 mt-xs">
+                    <div class="field">
+                      <label for="chain-coordinator">Coordinator (create)</label>
+                      <select id="chain-coordinator"></select>
+                    </div>
+                    <div class="field">
+                      <label for="chain-resolver">Resolver</label>
+                      <select id="chain-resolver">
+                        <option value="">Auto</option>
+                        <option value="coordinator">coordinator</option>
+                        <option value="alice">alice (signer 1)</option>
+                        <option value="bob">bob (signer 2)</option>
+                        <option value="carol">carol (signer 3)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="chain-spend">BIP-376 Spender (Optional)</label>
+                      <select id="chain-spend">
+                        <option value="">None</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-grid-3 mt-xs">
+                    <div class="field">
+                      <label for="chain-finalizer">Finalizer</label>
+                      <select id="chain-finalizer"></select>
+                    </div>
+                    <div class="field">
+                      <label for="chain-extractor">Extractor</label>
+                      <select id="chain-extractor"></select>
+                    </div>
+                    <div class="field">
+                      <label>Input / Mode</label>
+                      <div class="inline-select-pair">
+                        <select id="chain-input-type" aria-label="Input type">
+                          <option value="p2wpkh">p2wpkh</option>
+                          <option value="p2tr">p2tr</option>
+                        </select>
+                        <select id="chain-mode" aria-label="Contribution mode">
+                          <option value="per-input">per-input</option>
+                          <option value="global">global</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="form-grid-2 mt-xs">
+                    <div class="field">
+                      <label>Signers (Ordered)</label>
+                      <div class="signer-builder">
+                        <div class="inline-select-pair">
+                          <select id="chain-signer-add-select"></select>
+                          <button id="chain-signer-add-btn" class="btn btn-secondary btn-xs" type="button">Add Signer</button>
+                        </div>
+                        <div id="chain-signers-list" class="tag-list"></div>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>Receivers (BIP-352 Scanners)</label>
+                      <div id="chain-receivers-list" class="checkbox-grid compact"></div>
+                    </div>
+                  </div>
+
+                  <div class="config-footer mt-sm">
+                    <div class="segmented segmented-sm" id="custom-chain-seg">
+                      <button type="button" class="seg-btn active" data-chain="offline">Offline</button>
+                      <button type="button" class="seg-btn" data-chain="regtest">Regtest</button>
+                    </div>
+                    <button id="interop-run-custom-btn" class="btn btn-primary btn-sm" type="button">Run Custom Chain</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="run-bar">
+          <div class="run-bar-left">
+            <label for="interop-run-select" class="label-inline">Saved Interop Run</label>
+            <select id="interop-run-select" class="run-select mono"></select>
+            <button id="interop-runs-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+
+        <div id="interop-overview-card" class="card summary-card hidden"></div>
+
+        <div id="interop-workspace" class="interop-workspace hidden">
+          <aside class="card case-list-panel">
+            <div class="panel-header">
+              <h3>Cases</h3>
+              <span id="interop-case-count" class="muted mono"></span>
+            </div>
+            <div id="interop-case-list" class="case-list"></div>
+          </aside>
+
+          <div class="interop-detail-col">
+            <div id="interop-case-detail" class="card case-detail-card"></div>
+            <div id="interop-hop-inspector" class="card hop-inspector-card hidden"></div>
+          </div>
+        </div>
+
+        <div id="interop-empty-state" class="card empty-state">
+          <p>No saved interop runs found yet. Run a project gate, pinned case, or custom chain above.</p>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: PROJECTS ==================== -->
+      <section id="tab-projects" class="tab-panel">
+        <div class="run-bar">
+          <div class="run-bar-left">
+            <h2 class="section-heading">Ecosystem Projects &amp; Checkouts</h2>
+            <span id="projects-summary-count" class="muted mono"></span>
+          </div>
+          <div class="row-actions">
+            <button id="projects-refresh-btn" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+            <button id="projects-hello-btn" class="btn btn-primary btn-sm" type="button">Verify All (--hello)</button>
+          </div>
+        </div>
+
+        <div id="projects-check-result" class="card check-result-card hidden"></div>
+
+        <div class="card table-card">
+          <div class="table-scroll">
+            <table id="projects-table" class="data-table">
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Installed</th>
+                  <th>Roles</th>
+                  <th>VCS &amp; Checkout</th>
+                  <th>Tested Revision</th>
+                  <th>Last Test</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="projects-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <details class="card onboarding-card">
+          <summary>Onboarding Checklist: Adding a New Project Provider</summary>
+          <ol class="checklist">
+            <li>Add a checkout path entry in <code class="mono">interop.yaml</code> pointing to the local repository.</li>
+            <li>Create a provider manifest at <code class="mono">providers/&lt;id&gt;.yaml</code> declaring <code class="mono">id</code>, <code class="mono">kind</code>, <code class="mono">roles</code>, <code class="mono">features</code>, and launch command speaking <code class="mono">sp-interop.provider/0.1</code> JSONL.</li>
+            <li>Keep the shim honest: delegate strictly to upstream code without inventing custom BIP-375 validation rules, and report the exact executing revision in <code class="mono">hello</code>.</li>
+            <li>Run <strong>Test</strong> here or <code class="mono">sp-interop projects check &lt;id&gt;</code> to validate manifest, hello capabilities, revision match, and BIP-375 vectors.</li>
+          </ol>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <!-- Cell Inspector Drawer -->
+  <div id="inspector-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="cell-inspector" class="drawer hidden" aria-label="Cell Inspector">
+    <div class="drawer-header">
+      <div>
+        <h3 id="inspector-title">Cell Inspector</h3>
+        <div id="inspector-subtitle" class="muted mono"></div>
+      </div>
+      <div class="row-actions">
+        <button id="inspector-copy-md" class="btn btn-secondary btn-xs" type="button">Copy Vector Markdown</button>
+        <button id="inspector-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+    </div>
+    <div id="inspector-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Switch Revision Modal -->
+  <div id="switch-modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="switch-modal-title">
+      <div class="modal-header">
+        <h3 id="switch-modal-title">Switch Project Revision</h3>
+        <button id="switch-modal-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="switch-modal-current" class="muted mono mb-sm"></div>
+        <div class="field">
+          <label for="switch-rev-select">Discovered Revisions</label>
+          <select id="switch-rev-select" class="mono"></select>
+        </div>
+        <div class="field mt-sm">
+          <label for="switch-rev-custom">Or Enter Custom Revision / Commit / Bookmark</label>
+          <input id="switch-rev-custom" type="text" class="mono" placeholder="Leave blank to use dropdown selection">
+        </div>
+        <div class="modal-checkboxes mt-sm">
+          <label class="toggle-control">
+            <input type="checkbox" id="switch-build-check" checked>
+            <span>Rebuild project after switching (<code class="mono">--build</code>)</span>
+          </label>
+          <label class="toggle-control">
+            <input type="checkbox" id="switch-force-check">
+            <span>Force switch if working tree is dirty (<code class="mono">--force</code>)</span>
+          </label>
+        </div>
+        <div id="switch-modal-error" class="error-box hidden mt-sm"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="switch-modal-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+        <button id="switch-modal-submit" class="btn btn-primary btn-sm" type="button">Switch Revision</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
