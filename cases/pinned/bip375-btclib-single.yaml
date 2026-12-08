@@ -1,0 +1,27 @@
+id: bip375-btclib-single
+seed: 1597673922
+suite: bip375
+network: regtest
+participants:
+- name: btclib-a
+  provider: btclib
+  seed_id: test-a
+coordinator: btclib
+resolver: btclib-a
+finalizer: spdk
+extractor: spdk
+receivers:
+- spdk
+- btclib
+judges: all
+contribution_mode: global
+inputs:
+- owner: btclib-a
+  type: p2wpkh
+  amount_sat: 100000
+  sighash: all
+outputs:
+- type: silent-payment
+  recipient: recipient-a
+  label: null
+  amount_sat: 99000

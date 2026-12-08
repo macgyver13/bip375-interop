@@ -1,0 +1,19 @@
+id: m4-btclib-coldcard-spend
+seed: 0x5f3a91c2
+participants:
+  - {name: coldcard-a, provider: coldcard, seed_id: test-a}
+coordinator: btclib
+resolver: coldcard-a
+finalizer: spdk
+extractor: spdk
+receivers: [spdk, btclib]
+judges: all
+contribution_mode: global
+inputs:
+  - {owner: coldcard-a, type: p2wpkh, amount_sat: 100000}
+outputs:
+  - {type: silent-payment, recipient: rcpt-1, amount_sat: 99000}
+spend:
+  provider: coldcard
+  outputs:
+    - {type: p2wpkh, amount_sat: 98000}
