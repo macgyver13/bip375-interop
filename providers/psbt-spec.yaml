@@ -1,0 +1,15 @@
+# Optional judge: psbt-spec's attribute command, which names the GEN-* rule IDs a
+# PSBT fails. Skipped unless interop.yaml configures a psbt-spec checkout with the
+# release binary built (cargo build --release --manifest-path rust/Cargo.toml).
+id: psbt-spec
+name: psbt-spec rulebook
+kind: validator
+kit: false
+checkout: psbt-spec
+requires: [rust/target/release/psbt-spec]
+launch:
+  python: harness
+  module: sp_interop.providers.psbt_spec
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
+roles: [judge]
+features: []

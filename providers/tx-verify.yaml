@@ -1,0 +1,12 @@
+# Offline consensus script verification of the extracted transaction. The shim
+# calls the harness's own Rust binary under {rust_target}.
+id: tx-verify
+name: Offline script verifier
+kind: validator
+kit: false
+checkout: null
+launch:
+  python: harness
+  module: sp_interop.providers.tx_verify
+roles: [judge]
+features: []

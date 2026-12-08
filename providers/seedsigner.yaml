@@ -1,0 +1,15 @@
+# Sole owner only: SeedSigner cannot co-own a plain BIP-375 send.
+# Runs upstream PSBTParser.trim / validate_sp_export from the SeedSigner checkout
+# in an isolated worker process.
+id: seedsigner
+name: SeedSigner
+kind: device
+kit: false
+checkout: seedsigner
+requires: [src/seedsigner/models/psbt_parser.py]
+launch:
+  python: harness
+  module: sp_interop.providers.seedsigner
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
+roles: [resolve]
+features: [global-share, sighash-default, resolve-signs]

@@ -1,0 +1,11 @@
+id: btclib
+name: btclib-wallet
+kind: library
+kit: true
+checkout: btclib
+launch:
+  python: btclib
+  module: sp_interop.providers.btclib
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
+roles: [create, contribute, resolve, sign, finalize, extract, judge, receive]
+features: [global-share, per-input-share, co-owner, label-recipient, multi-recipient, resolve-signs]

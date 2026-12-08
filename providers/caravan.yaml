@@ -1,0 +1,13 @@
+id: caravan
+name: Caravan / @caravan/psbt
+kind: library
+kit: false
+checkout: caravan
+launch:
+  python: harness
+  module: sp_interop.providers.caravan
+  env:
+    CARAVAN_CHECKOUT: "{checkout}"
+requires: [packages/caravan-psbt/dist/index.js]
+roles: [create, resolve, judge]
+features: []

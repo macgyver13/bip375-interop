@@ -1,0 +1,15 @@
+# Upstream Drongo supports PSBTv2 creation and PSBT parsing/validation (including
+# validateSilentPayments on finalized PSBTs via extractTransaction), but has no
+# coordinator-side ECDH share resolution API (only private-key Wallet.computeSilentPaymentOutputs).
+id: sparrow
+name: Sparrow / Drongo
+kind: library
+kit: false
+checkout: sparrow
+launch:
+  python: harness
+  module: sp_interop.providers.sparrow
+  env: {SP_INTEROP_CHECKOUT: "{checkout}"}
+requires: ["{repo}/sparrow-coordinator/build/libs/sparrow-coordinator.jar"]
+roles: [create, judge]
+features: [multi-recipient]

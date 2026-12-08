@@ -1,0 +1,35 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'com.sparrowwallet:drongo'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.82'
+    implementation 'com.google.code.gson:gson:2.11.0'
+}
+
+application {
+    mainClass = 'com.sparrowwallet.coordinator.Main'
+}
+
+tasks.named('jar', Jar) {
+    dependsOn configurations.runtimeClasspath
+    manifest {
+        attributes 'Main-Class': 'com.sparrowwallet.coordinator.Main'
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    exclude 'META-INF/*.RSA'
+    exclude 'META-INF/*.SF'
+    exclude 'META-INF/*.DSA'
+    archiveBaseName = 'sparrow-coordinator'
+    archiveVersion = ''
+    archiveClassifier = ''
+}

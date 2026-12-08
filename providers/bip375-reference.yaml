@@ -1,0 +1,13 @@
+# The checkout is a bips repository; the reference code is under bip-0375/.
+id: bip375-reference
+name: BIP-375 reference validator
+kind: validator
+kit: true
+checkout: bip375-reference
+launch:
+  python: harness
+  module: sp_interop.providers.bip375_reference
+  env:
+    BIP375_REFERENCE_CHECKOUT: "{checkout}"
+roles: [judge]
+features: []

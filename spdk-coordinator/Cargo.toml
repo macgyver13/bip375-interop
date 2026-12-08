@@ -1,0 +1,21 @@
+[package]
+name = "spdk-coordinator"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "spdk-coordinator"
+path = "src/main.rs"
+
+[dependencies]
+spdk-wallet = { git = "https://github.com/macgyver13/spdk.git", rev = "b8906b6c1d27d34e7a2d114a8528dca3aac05420", default-features = false }
+psbt = { git = "https://github.com/macgyver13/spdk.git", rev = "b8906b6c1d27d34e7a2d114a8528dca3aac05420" }
+psbt-v2 = { git = "https://gitea.bitcoin.ninja/macgyver/rust-psbt.git", tag = "musig2-master419", features = ["silent-payments", "miniscript"] }
+anyhow = "1.0"
+serde = { version = "1.0.188", features = ["derive"] }
+serde_json = "1.0.107"
+bitcoin = { version = "0.32.8", features = ["serde", "rand-std", "base64"] }
+secp256k1 = "0.29.0"
+
+[dev-dependencies]
+tempfile = "3.8"
