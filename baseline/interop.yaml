@@ -1,0 +1,38 @@
+# Baseline profile: checkout revisions are pinned by interop.lock beside this file.
+# `sp-interop projects status` compares live checkouts with this profile.
+artifact_root: ../artifacts
+allow_dirty: false
+checkouts:
+  bip375-reference:
+    path: ~/work/interop/baseline/bips
+    revision: null
+  silent-pay:
+    path: ~/work/interop/baseline/silent-pay
+    revision: null
+  coldcard:
+    path: ~/work/interop/baseline/coldcard-firmware
+    revision: null
+  jade:
+    path: ~/work/interop/baseline/Jade
+    revision: null
+  seedsigner:
+    path: ~/work/interop/baseline/seedsigner
+    revision: null
+  caravan:
+    path: ~/work/interop/baseline/caravan
+    revision: null
+  spdk:
+    path: ~/work/interop/baseline/spdk
+    revision: null
+  embit:
+    path: ~/work/interop/baseline/embit
+    revision: null
+  btclib:
+    path: ~/work/interop/baseline/btclib-wallet
+    revision: null
+  sparrow:
+    path: ~/work/interop/baseline/sparrow
+    revision: null
+  krux:
+    path: ~/work/interop/baseline/krux
+    revision: null
