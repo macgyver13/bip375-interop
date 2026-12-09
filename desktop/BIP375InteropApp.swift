@@ -79,6 +79,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         webView?.reload()
     }
 
+    /// PATH from the user's login shell. An app opened from Finder gets only
+    /// /usr/bin:/bin:/usr/sbin:/sbin, which misses jj, Homebrew, cargo and the like.
+    private func loginShellPath() -> String? {
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let marker = "__SP_INTEROP_PATH__"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: shell)
+        proc.arguments = ["-ilc", "printf '\(marker)%s\(marker)' \"$PATH\""]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        // Read until the closing marker instead of to EOF: a process the rc files leave
+        // running can hold the pipe open long after the shell exits.
+        var output = Data()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            while String(decoding: output, as: UTF8.self).components(separatedBy: marker).count < 3 {
+                let chunk = pipe.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                output.append(chunk)
+            }
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 5) == .timedOut {
+            // An interactive shell ignores SIGTERM
+            kill(proc.processIdentifier, SIGKILL)
+            return nil
+        }
+        let parts = String(decoding: output, as: UTF8.self).components(separatedBy: marker)
+        guard parts.count >= 3, !parts[1].isEmpty else { return nil }
+        return parts[1]
+    }
+
     private func launchServerAndWindow() {
         let repoURL = resolveRepoRoot()
         let venvPython = repoURL.appendingPathComponent(".venv/bin/python").path
@@ -103,6 +142,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             env["PYTHONPATH"] = srcPath
         }
         env["PYTHONUNBUFFERED"] = "1"
+        if let shellPath = loginShellPath() {
+            env["PATH"] = shellPath
+        }
         proc.environment = env
 
         let outPipe = Pipe()

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
+import shutil
 import subprocess
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -791,6 +792,8 @@ def _normalize_iso_utc(raw: str) -> str:
 def _jj_revisions(repo: Path, limit: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Discover selectable revisions in a jj (or jj-colocated) repository."""
 
+    if shutil.which("jj") is None:
+        raise ConfigurationError(f"jj not found on PATH; {repo} is a jj checkout")
     cur_raw = _jj_text(
         repo, "log", "-r", "@", "--no-graph", "-T",
         r'commit_id ++ "\t" ++ change_id.short() ++ "\t" ++ bookmarks ++ "\t" ++ '
