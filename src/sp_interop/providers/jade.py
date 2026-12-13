@@ -71,9 +71,10 @@ class JadeProvider:
         try:
             result = self.client.process_psbt(raw, phase)
         except WorkerProtocolError as exc:
-            # TODO: WorkerClient drops the worker's error code, so a dead QEMU instance
-            # and a device refusal both arrive here and both report as rejected.
-            raise ProviderRejected("device-rejected", str(exc)) from None
+            if exc.code == "jade_signing_failed":
+                raise ProviderRejected("device-rejected", str(exc)) from None
+            # A device that never answered refused nothing: report it as a crash
+            raise RuntimeError(f"Jade did not answer: {exc}") from None
         return {"psbt": encode_psbt(result.psbt)}
 
     def close(self) -> None:

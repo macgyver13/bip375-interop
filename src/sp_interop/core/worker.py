@@ -34,7 +34,9 @@ class WorkerStepResult:
 
 
 class WorkerProtocolError(InteropError):
-    pass
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class WorkerClient:
@@ -244,9 +246,11 @@ class WorkerClient:
             raise WorkerProtocolError("worker response must be an object")
         if not response.get("ok", False):
             error = response.get("error", "worker request failed")
+            code = None
             if isinstance(error, dict):
+                code = error.get("code")
                 error = error.get("message", error)
-            raise WorkerProtocolError(str(error))
+            raise WorkerProtocolError(str(error), code=code)
         return response
 
     def __enter__(self) -> WorkerClient:

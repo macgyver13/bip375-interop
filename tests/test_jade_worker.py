@@ -4,7 +4,10 @@ import base64
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from sp_interop.adapters.jade_worker import JadeWorker
+from sp_interop.adapters.signer_worker import WorkerRequestError
 
 
 class FakeQemu:
@@ -245,3 +248,34 @@ def test_jade_worker_stops_waiting_when_qemu_exits(tmp_path: Path) -> None:
     with pytest.raises(WorkerRequestError, match="exited"):
         worker._open("published test mnemonic")
     assert len(sleeps) <= 1
+
+
+class FakeJadeError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("raised, code", [
+    (FakeJadeError("JadeError: -32602 - refused"), "jade_signing_failed"),
+    (TimeoutError("timed out"), "jade_unresponsive"),
+])
+def test_jade_worker_tells_a_refusal_from_no_reply(raised: Exception, code: str) -> None:
+    jade = FakeJade()
+
+    def sign_psbt(network: str, psbt: bytes) -> bytes:
+        raise raised
+
+    jade.sign_psbt = sign_psbt
+    worker = JadeWorker(
+        environ={"BIP375_JADE_ENDPOINT": "tcp:127.0.0.1:30121"},
+        api_factory=lambda **_kwargs: jade,
+        device_error=FakeJadeError,
+    )
+    request = {
+        "suite": "bip375",
+        "mnemonic": "published test mnemonic",
+        "psbt": base64.b64encode(b"psbt\xfffixture").decode(),
+    }
+
+    with pytest.raises(WorkerRequestError) as error:
+        worker.process(request)
+    assert error.value.code == code

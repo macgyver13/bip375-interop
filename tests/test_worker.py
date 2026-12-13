@@ -185,3 +185,22 @@ def test_worker_survives_non_utf8_stderr(tmp_path: Path):
     assert worker.process_psbt(b"psbt", "shares").psbt == b"psbt"
     worker.stop()
     assert "emulator" in (instance_dir / "worker.stderr.log").read_text()
+
+
+def test_worker_error_keeps_its_code(tmp_path: Path):
+    script = (
+        "import json, sys\n"
+        "sys.stdin.readline()\n"
+        "print(json.dumps({'ok': True, 'result': {'protocol_version': 1, 'backend': 'fake',"
+        " 'plain_bip375': True}}), flush=True)\n"
+        "sys.stdin.readline()\n"
+        "print(json.dumps({'ok': False, 'error': {'code': 'device_gone', 'message': 'no reply'}}),"
+        " flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    worker = WorkerClient([sys.executable, "-c", script], cwd=tmp_path)
+    worker.start("bip375", "test-a", tmp_path / "instance")
+    with pytest.raises(WorkerProtocolError, match="no reply") as raised:
+        worker.process_psbt(b"psbt\xfffixture", "sign")
+    worker.stop()
+    assert raised.value.code == "device_gone"

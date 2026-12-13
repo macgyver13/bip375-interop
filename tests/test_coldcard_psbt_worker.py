@@ -4,7 +4,10 @@ import base64
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from sp_interop.adapters.coldcard_psbt_worker import ColdcardPsbtWorker, handle_request
+from sp_interop.adapters.signer_worker import WorkerRequestError
 
 
 class FakePacker:
@@ -234,3 +237,44 @@ def test_coldcard_worker_failure_includes_the_on_screen_reason() -> None:
         )
     else:
         raise AssertionError("failure was not reported")
+
+
+class FakeProtoError(RuntimeError):
+    pass
+
+
+class FakeFramingError(FakeProtoError):
+    pass
+
+
+class FakeUserRefused(RuntimeError):
+    pass
+
+
+@pytest.mark.parametrize("raised, code", [
+    (FakeProtoError("Coldcard Error: PSBT output failed"), "coldcard_signing_failed"),
+    (FakeUserRefused("You refused permission to do the operation"), "coldcard_signing_failed"),
+    (FakeFramingError("Framing Error: confused"), "coldcard_unresponsive"),
+    (AssertionError("timeout reading USB EP"), "coldcard_unresponsive"),
+    (RuntimeError("Cannot connect to simulator. Is it running?"), "coldcard_unresponsive"),
+])
+def test_coldcard_worker_tells_a_refusal_from_no_reply(raised: Exception, code: str) -> None:
+    class FailingDevice(FakeDevice):
+        def send_recv(self, command, **kwargs):
+            if command == ("get-signed",):
+                raise raised
+            return super().send_recv(command, **kwargs)
+
+    device = FailingDevice()
+    worker = ColdcardPsbtWorker(
+        device_factory=lambda **_kwargs: device,
+        packer=FakePacker,
+        device_error=(FakeProtoError, FakeUserRefused),
+        framing_error=FakeFramingError,
+    )
+    worker._device = device
+    worker._mnemonic = "published test mnemonic"
+
+    with pytest.raises(WorkerRequestError) as error:
+        worker.process(_request())
+    assert error.value.code == code

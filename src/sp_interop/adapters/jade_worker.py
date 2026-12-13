@@ -40,6 +40,7 @@ class JadeWorker:
         api_factory: Callable[..., Any] | None = None,
         process_factory: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
         sleeper: Callable[[float], None] = time.sleep,
+        device_error: type[Exception] | None = None,
     ) -> None:
         self._environ = dict(os.environ if environ is None else environ)
         self._sleep = sleeper
@@ -52,10 +53,13 @@ class JadeWorker:
         self._mnemonic: str | None = None
         self._load_error: str | None = None
         self._api_factory = api_factory
+        # The error a device reply carries; anything else means the device never answered
+        self._device_error: type[Exception] | tuple[()] = device_error or ()
         if self._api_factory is None:
             try:
-                jade_api = importlib.import_module("jadepy.jade").JadeAPI
-                self._api_factory = jade_api.create_serial
+                jadepy = importlib.import_module("jadepy.jade")
+                self._api_factory = jadepy.JadeAPI.create_serial
+                self._device_error = jadepy.JadeError
             except (ImportError, AttributeError) as exc:
                 self._load_error = str(exc)
 
@@ -85,8 +89,10 @@ class JadeWorker:
         jade = self._open(mnemonic)
         try:
             signed = bytes(jade.sign_psbt(network, raw_psbt))
-        except Exception as exc:
+        except self._device_error as exc:
             raise WorkerRequestError("jade_signing_failed", str(exc)) from exc
+        except Exception as exc:
+            raise WorkerRequestError("jade_unresponsive", str(exc)) from exc
         return {
             "psbt": base64.b64encode(signed).decode("ascii"),
             "stage": "device-processed",

@@ -30,6 +30,8 @@ class ColdcardPsbtWorker:
         packer: Any | None = None,
         process_factory: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
         sleeper: Callable[[float], None] = time.sleep,
+        device_error: type[Exception] | tuple[type[Exception], ...] | None = None,
+        framing_error: type[Exception] | None = None,
     ) -> None:
         self._environ = dict(os.environ if environ is None else environ)
         self._device_factory = device_factory
@@ -43,8 +45,14 @@ class ColdcardPsbtWorker:
         self._mnemonic: str | None = None
         self._seed_script: Path | None = None
         self._load_error: str | None = None
+        # An err_ or refu reply is the device's verdict; a framing error is a confused session
+        self._device_error: type[Exception] | tuple[type[Exception], ...] = device_error or ()
+        self._framing_error: type[Exception] | tuple[()] = framing_error or ()
         if self._device_factory is None:
             try:
+                protocol = importlib.import_module("ckcc.protocol")
+                self._device_error = (protocol.CCProtoError, protocol.CCUserRefused)
+                self._framing_error = protocol.CCFramingError
                 self._device_factory = importlib.import_module("ckcc.client").ColdcardDevice
             except (ImportError, AttributeError) as exc:
                 self._load_error = str(exc)
@@ -81,8 +89,10 @@ class ColdcardPsbtWorker:
             signed = self._download_signed_psbt(device, packer)
             device.send_recv(packer.sim_keypress(b"x"), timeout=None)
         except Exception as exc:
+            refused = isinstance(exc, self._device_error) and not isinstance(exc, self._framing_error)
+            code = "coldcard_signing_failed" if refused else "coldcard_unresponsive"
             raise WorkerRequestError(
-                "coldcard_signing_failed", self._failure_message(device, exc, (title, body))
+                code, self._failure_message(device, exc, (title, body))
             ) from exc
         return {
             "psbt": base64.b64encode(signed).decode("ascii"),
