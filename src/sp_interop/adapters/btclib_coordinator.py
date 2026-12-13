@@ -12,7 +12,10 @@ from pathlib import Path
 
 from btclib.fee import FeeRate
 from btclib.tx import TxOut
-from btclib_wallet.bip32.key_origin import BIP32KeyOrigin
+try:
+    from bip32_descriptors.bip32.key_origin import BIP32KeyOrigin
+except ImportError:  # btclib-wallet before bd720c7 (2026-11-19) carried its own bip32
+    from btclib_wallet.bip32.key_origin import BIP32KeyOrigin
 from btclib_wallet.psbt.psbt import (
     INPUTS_MODIFIABLE,
     OUTPUTS_MODIFIABLE,
@@ -46,7 +49,7 @@ def create_psbt(manifest: dict) -> Psbt:
         for d in inp.get("bip32_derivations", []):
             pk = bytes.fromhex(d["pubkey_hex"])
             fp = bytes.fromhex(d.get("master_fingerprint_hex", "00000000"))
-            path = d.get("path", [0])
+            path = tuple(d.get("path", [0]))
             hd_key_paths[pk] = BIP32KeyOrigin(fp, path)
 
         # BIP-371 key origins are keyed by x-only key and carry no leaf hashes
@@ -54,7 +57,7 @@ def create_psbt(manifest: dict) -> Psbt:
         for d in inp.get("taproot_bip32_derivations", []):
             pk = bytes.fromhex(d["pubkey_hex"])[-32:]
             fp = bytes.fromhex(d.get("master_fingerprint_hex", "00000000"))
-            path = d.get("path", [0])
+            path = tuple(d.get("path", [0]))
             taproot_hd_key_paths[pk] = ([], BIP32KeyOrigin(fp, path))
 
         taproot_internal_key = (

@@ -5,8 +5,12 @@ import io
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from sp_interop.adapters.signer_worker import (
+    BtclibWorker,
     SeedSignerWorker,
+    WorkerRequestError,
     handle_request,
     serve,
 )
@@ -110,3 +114,46 @@ def test_invalid_psbt_returns_protocol_error_without_traceback() -> None:
     assert response["ok"] is False
     assert response["error"]["code"] == "invalid_psbt"
     assert "traceback" not in response["error"]["message"].lower()
+
+
+class FakeBTClibValueError(ValueError):
+    pass
+
+
+def _btclib_loader(parse):
+    def loader(name: str):
+        if name == "btclib.exceptions":
+            return SimpleNamespace(BTClibValueError=FakeBTClibValueError, BTClibTypeError=TypeError)
+        if name == "btclib_wallet.psbt.psbt":
+            return SimpleNamespace(Psbt=SimpleNamespace(parse=parse))
+        return SimpleNamespace()
+
+    return loader
+
+
+def _btclib_request(psbt: str) -> dict:
+    return {"suite": "bip375", "phase": "sign", "psbt": psbt, "mnemonic": "test words"}
+
+
+def _refuse(raw: bytes):
+    raise FakeBTClibValueError("invalid PSBT magic")
+
+
+def _crash(raw: bytes):
+    raise IndexError("index out of range")
+
+
+@pytest.mark.parametrize("parse, psbt", [
+    (_refuse, base64.b64encode(b"psbt").decode()),
+    (_crash, "not base64!"),
+])
+def test_btclib_worker_refuses_a_psbt_btclib_refuses(parse, psbt) -> None:
+    with pytest.raises(WorkerRequestError) as error:
+        BtclibWorker(_btclib_loader(parse)).process(_btclib_request(psbt))
+    assert error.value.code == "invalid_psbt"
+
+
+def test_btclib_worker_does_not_hide_a_parser_crash_as_a_refusal() -> None:
+    worker = BtclibWorker(_btclib_loader(_crash))
+    with pytest.raises(IndexError):
+        worker.process(_btclib_request(base64.b64encode(b"psbt").decode()))

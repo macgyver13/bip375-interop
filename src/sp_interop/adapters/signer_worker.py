@@ -117,14 +117,19 @@ class BtclibWorker:
                 name: loader(module) for name, module in (
                     ("psbt", "btclib_wallet.psbt.psbt"),
                     ("sp", "btclib_wallet.psbt.silent_payments"),
-                    ("bip32", "btclib_wallet.bip32.bip32"),
                     ("bip39", "btclib_wallet.mnemonic.bip39"),
                     ("signer", "btclib_wallet.psbt_signer"),
                     ("taproot", "btclib.script.taproot"),
                     ("curves", "btclib_ecc.curves"),
+                    ("exceptions", "btclib.exceptions"),
                 )
             }
+            try:
+                self._modules["bip32"] = loader("bip32_descriptors.bip32.bip32")
+            except ImportError:  # btclib-wallet before bd720c7 (2026-11-19) carried its own bip32
+                self._modules["bip32"] = loader("btclib_wallet.bip32.bip32")
         except ImportError as exc:
+            self._modules = None
             self._load_error = str(exc)
 
     def capabilities(self) -> RuntimeCapabilities:
@@ -143,7 +148,9 @@ class BtclibWorker:
             raise WorkerRequestError("unsupported", self._load_error or "btclib-wallet is unavailable")
         m = self._modules
         phase = _required_string(request, "phase")
-        psbt = _parse_psbt(request, m["psbt"].Psbt)
+        # btclib refuses a bad PSBT with these; anything else is a parser bug
+        refusals = (m["exceptions"].BTClibValueError, m["exceptions"].BTClibTypeError)
+        psbt = _parse_psbt(request, m["psbt"].Psbt, refusals)
         try:
             root = m["bip39"].mxprv_from_mnemonic(_required_string(request, "mnemonic"))
         except Exception as exc:
@@ -207,12 +214,19 @@ def _required_string(request: Mapping[str, Any], name: str) -> str:
     return value
 
 
-def _parse_psbt(request: Mapping[str, Any], psbt_type: Any) -> Any:
+def _parse_psbt(
+    request: Mapping[str, Any],
+    psbt_type: Any,
+    refusals: tuple[type[Exception], ...] = (Exception,),
+) -> Any:
     encoded = _required_string(request, "psbt")
     try:
         raw = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise WorkerRequestError("invalid_psbt", f"failed to parse PSBT: {exc}") from exc
+    try:
         return psbt_type.parse(raw)
-    except Exception as exc:
+    except refusals as exc:
         raise WorkerRequestError("invalid_psbt", f"failed to parse PSBT: {exc}") from exc
 
 
