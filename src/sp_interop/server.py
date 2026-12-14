@@ -819,8 +819,11 @@ class InteropRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/projects":
             hello_raw = (query.get("hello") or [""])[0].lower()
             run_hello = hello_raw in ("1", "true", "yes")
+            # Opt-in: remote provenance runs git ls-remote and gh pr view per checkout.
+            remote_raw = (query.get("remote") or [""])[0].lower()
+            remote = remote_raw in ("1", "true", "yes")
             _, registry = self.ctx.load_config_and_registry()
-            payload = projects_status(registry, run_hello=run_hello)
+            payload = projects_status(registry, run_hello=run_hello, remote=remote)
             self._send_json(HTTPStatus.OK, payload)
             return
 

@@ -151,6 +151,8 @@ def _parser() -> argparse.ArgumentParser:
                           help="optional project or checkout IDs (default: all providers)")
     p_status.add_argument("--hello", action="store_true",
                           help="start each installed provider and verify hello capabilities")
+    p_status.add_argument("--remote", action="store_true",
+                          help="compare each checkout with its tracked branch and PR (network, no fetch)")
     p_status.add_argument("--json", action="store_true")
     p_build = projects_commands.add_parser(
         "build", help="build project artifacts and refresh content-addressed build stamps")
@@ -1168,7 +1170,7 @@ def _projects(args: argparse.Namespace) -> int:
     registry = Registry.load(REPO_ROOT, config, include_psbtlab=args.psbtlab)
 
     if sub == "status":
-        payload = projects_status(registry, args.ids, run_hello=args.hello)
+        payload = projects_status(registry, args.ids, run_hello=args.hello, remote=args.remote)
         print(json.dumps(payload, indent=2) if args.json else render_status_text(payload))
         return 0
     if sub == "build":

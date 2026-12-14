@@ -25,6 +25,8 @@ class Checkout:
     path: Path
     revision: str | None = None
     vcs: str | None = None
+    track_branch: str | None = None
+    track_pr: str | None = None
 
 
 @dataclass(frozen=True)

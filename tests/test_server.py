@@ -384,6 +384,29 @@ def test_projects_and_revisions(live_server):
     assert "error" in bad_rev
 
 
+def test_projects_remote_provenance_is_opt_in(live_server, monkeypatch):
+    """GET /api/projects adds provenance only with remote=1 (no network in this test)."""
+    calls: list[str | None] = []
+
+    def fake_provenance_block(checkout, checkout_info):
+        calls.append(checkout_info.get("head_revision") if checkout_info else None)
+        return {"local": {"ref": "main", "revision": "f" * 40}, "branch": None, "pr": None}
+
+    monkeypatch.setattr("sp_interop.projects.provenance_block", fake_provenance_block)
+    base = live_server["base_url"]
+
+    status, data = _http_json(f"{base}/api/projects")
+    assert status == 200
+    assert data["projects"]["bip375-reference"]["provenance"] is None
+    assert calls == []
+
+    status, data = _http_json(f"{base}/api/projects?remote=1")
+    assert status == 200
+    prov = data["projects"]["bip375-reference"]["provenance"]
+    assert prov == {"local": {"ref": "main", "revision": "f" * 40}, "branch": None, "pr": None}
+    assert live_server["commits"][1] in calls
+
+
 def test_runs_list_detail_and_markdown(live_server):
     base = live_server["base_url"]
     status, data = _http_json(f"{base}/api/runs")

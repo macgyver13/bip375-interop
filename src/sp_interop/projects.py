@@ -43,6 +43,7 @@ from .contract import ProviderClient
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles, rust_target
 from .providers import file_digest, git as git_query
 from .providers.spdk import compiled_revisions as spdk_compiled_revisions
+from .provenance import provenance_block, render_provenance_lines
 from .report import write_vector_matrix
 from .revisions import RevisionError, is_jj_repo, resolve_revision
 from .source import FROM_SOURCE, _git_text, _staleness, _state, stamp_targets
@@ -599,11 +600,15 @@ def project_status(
     *,
     run_hello: bool = False,
     hello_result: dict[str, Any] | None = None,
+    remote: bool = False,
 ) -> dict[str, Any]:
     """Compute the canonical status object for one project or checkout."""
 
     pid, entry, checkout_name, checkout = _resolve_target(registry, raw_id)
     checkout_info = _checkout_block(checkout_name, checkout)
+    provenance = (
+        provenance_block(checkout, checkout_info) if remote else None
+    )
     build_info = _build_block(registry, pid, entry, checkout)
 
     raw_hello = hello_result
@@ -627,6 +632,7 @@ def project_status(
             "tested": tested_info,
             "build": build_info,
             "hello": _hello_summary(raw_hello),
+            "provenance": provenance,
         }
 
     installed = checkout is not None and checkout.path.is_dir()
@@ -644,6 +650,7 @@ def project_status(
         "tested": tested_info,
         "build": build_info,
         "hello": None,
+        "provenance": provenance,
     }
 
 
@@ -652,13 +659,14 @@ def projects_status(
     ids: Sequence[str] = (),
     *,
     run_hello: bool = False,
+    remote: bool = False,
 ) -> dict[str, Any]:
     """Return the ``sp-interop.projects/1`` status envelope for requested projects (or all providers)."""
 
     targets = list(ids) if ids else list(registry.providers.keys())
     projects: dict[str, dict[str, Any]] = {}
     for raw_id in targets:
-        item = project_status(registry, raw_id, run_hello=run_hello)
+        item = project_status(registry, raw_id, run_hello=run_hello, remote=remote)
         projects[item["id"]] = item
     return {
         "schema": PROJECTS_SCHEMA,
@@ -1448,6 +1456,7 @@ def render_status_text(payload: Mapping[str, Any]) -> str:
             dirty = " dirty" if checkout.get("dirty") else ""
             vcs = checkout.get("vcs") or "missing"
             lines.append(f"{'':<22} checkout: {vcs} {branch} @ {rev}{dirty} ({checkout.get('path')})")
+        lines.extend(render_provenance_lines(item.get("provenance"), f"{'':<23}"))
         tested = item.get("tested") or {}
         match = tested.get("revision_matches_checkout")
         if match is False:

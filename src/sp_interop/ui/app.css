@@ -1267,6 +1267,17 @@ select:disabled {
   gap: 4px;
 }
 
+.prov-block {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.prov-block a {
+  color: var(--blue-info);
+}
+
 .diff-columns {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

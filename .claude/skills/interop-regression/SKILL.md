@@ -20,6 +20,7 @@ Source of truth: `docs/contract.md` (commands, schemas, exit codes, provider hon
 | Did a project change break anything? | `vectors run --compare-provider ID@REV`, then `interop gate --project ID` |
 | Do these implementations interoperate end to end? | `interop run` (case YAML or ad-hoc chain) |
 | What revision is each project running, is it stale? | `projects status` |
+| Is each checkout current with its pushed branch and PR? | `projects status --remote` |
 | Turn an interop finding into a vector | `interop export-finding ... --format bip-vector` |
 
 ## Commands
@@ -29,7 +30,7 @@ venv active). Global flags go before the subcommand: `--config PATH`, `--allow-d
 
 ```sh
 # Projects: what runs, where, and whether its build is stale
-sp-interop projects status [ID ...]
+sp-interop projects status [ID ...] [--remote]   # --remote: tracked branch and PR heads, no fetch
 sp-interop projects revisions bips            # selectable branches, bookmarks, tags
 sp-interop projects build ID
 sp-interop projects switch ID REV [--build]   # refuses a dirty tree unless --force

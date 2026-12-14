@@ -925,3 +925,140 @@ def test_extract_check_findings_and_render_check_text():
     assert "[differs] valid:25 (sign): Network fee bigger than 10%" in text
 
 
+
+
+# status --remote: tracked branch and PR provenance
+
+
+def test_projects_status_remote_reports_tracked_branch_and_pr(tmp_path, monkeypatch, capsys):
+    import sp_interop.provenance as provenance
+
+    origin = tmp_path / "remotes" / "me" / "proj"
+    base = _init_git_repo(origin, {"a.txt": "one\n"})
+    _run(["git", "branch", "feat"], origin)
+    work = tmp_path / "work"
+    _run(["git", "clone", "-q", str(origin), str(work)], tmp_path)
+    _run(["git", "config", "user.name", "Test User"], work)
+    _run(["git", "config", "user.email", "test@example.invalid"], work)
+    _run(["git", "checkout", "-q", "-b", "feat", "origin/feat"], work)
+    local = _git_commit(work, {"a.txt": "two\n"}, "local work")
+    plain = tmp_path / "plain"
+    _run(["git", "clone", "-q", str(origin), str(plain)], tmp_path)
+    # A remote commit the checkouts never fetched.
+    _run(["git", "checkout", "-q", "-b", "later"], origin)
+    later = _git_commit(origin, {"a.txt": "later\n"}, "remote only")
+    # plain has a local branch named like its tracked branch, but sits on main: local is HEAD.
+    _run(["git", "config", "user.name", "Test User"], plain)
+    _run(["git", "config", "user.email", "test@example.invalid"], plain)
+    _run(["git", "checkout", "-q", "-b", "later"], plain)
+    _git_commit(plain, {"b.txt": "side\n"}, "local side branch")
+    _run(["git", "checkout", "-q", "main"], plain)
+
+    # gh stand-in: the PR head is the pushed branch tip.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'if [ "$3" = 404 ]; then echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1; fi\n'
+        f"echo '{{\"state\": \"OPEN\", \"headRefOid\": \"{base}\", \"headRefName\": \"feat\", "
+        "\"headRepositoryOwner\": {\"login\": \"me\"}, \"updatedAt\": \"2026-12-01T00:00:00Z\", "
+        "\"url\": \"https://example.invalid/pr/7\"}'\n"
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(provenance, "github_url", lambda repo: str(tmp_path / "remotes" / repo))
+
+    repo, config = _make_harness_repo(
+        tmp_path,
+        checkouts={
+            "proj": {"path": str(work), "track": {"branch": "me/proj:feat", "pr": "up/proj#7"}},
+            "unpushed": {"path": str(work), "track": {"branch": "me/proj:nope"}},
+            "plain": {"path": str(plain)},
+            "stale": {"path": str(plain), "track": {"branch": "me/proj:later", "pr": "up/proj#404"}},
+        },
+        providers={},
+    )
+    monkeypatch.setattr(cli, "REPO_ROOT", repo)
+
+    assert cli.main(["--config", str(config), "projects", "status", "proj", "unpushed", "plain", "stale",
+                     "--remote", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)["projects"]
+
+    prov = out["proj"]["provenance"]
+    assert prov["local"] == {"ref": "feat", "revision": local}
+    branch = prov["branch"]
+    assert (branch["source"], branch["revision"], branch["exists"]) == ("config", base, True)
+    assert (branch["matches_local"], branch["ahead"], branch["behind"]) == (False, 1, 0)
+    pr = prov["pr"]
+    assert (pr["state"], pr["head_ref"], pr["revision"], pr["ahead"]) == ("OPEN", "me:feat", base, 1)
+
+    unpushed = out["unpushed"]["provenance"]["branch"]
+    assert (unpushed["exists"], unpushed["revision"], unpushed["error"]) == (False, None, None)
+
+    plain_branch = out["plain"]["provenance"]["branch"]
+    assert (plain_branch["source"], plain_branch["spec"]) == ("upstream", "origin/main")
+    assert plain_branch["matches_local"] is True
+
+    stale = out["stale"]["provenance"]
+    assert stale["local"] == {"ref": "main", "revision": base}
+    assert (stale["branch"]["revision"], stale["branch"]["matches_local"], stale["branch"]["ahead"]) == (later, False, None)
+    assert stale["pr"]["revision"] is None and "Could not resolve" in stale["pr"]["error"]
+
+    assert cli.main(["--config", str(config), "projects", "status", "proj", "unpushed", "stale", "--remote"]) == 0
+    text = capsys.readouterr().out
+    assert f"tracked: me/proj:feat @ {base[:8]} (local 1 ahead, 0 behind)" in text
+    assert "pr: up/proj#7 OPEN me:feat" in text
+    assert "tracked: me/proj:nope NOT PUSHED" in text
+    assert f"tracked: me/proj:later @ {later[:8]} (differs from local; not fetched)" in text
+    assert "pr: up/proj#404: GraphQL: Could not resolve to a PullRequest" in text
+
+    # Without --remote nothing touches the network and provenance is null.
+    assert cli.main(["--config", str(config), "projects", "status", "proj", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["projects"]["proj"]["provenance"] is None
+
+
+@pytest.mark.skipif(shutil.which("jj") is None, reason="jj binary not installed")
+def test_projects_status_remote_jj_working_copy(tmp_path, monkeypatch, capsys):
+    import sp_interop.provenance as provenance
+
+    origin = tmp_path / "remotes" / "me" / "proj"
+    pushed = _init_git_repo(origin, {"a.txt": "one\n"})
+    work = tmp_path / "work"
+    _run(["git", "clone", "-q", str(origin), str(work)], tmp_path)
+    _run(["jj", "git", "init", "--colocate"], work)
+    _run(["jj", "config", "set", "--repo", "user.name", "Test User"], work)
+    _run(["jj", "config", "set", "--repo", "user.email", "test@example.invalid"], work)
+    monkeypatch.setattr(provenance, "github_url", lambda repo: str(tmp_path / "remotes" / repo))
+    repo, config = _make_harness_repo(
+        tmp_path,
+        checkouts={"proj": {"path": str(work), "track": {"branch": "me/proj:main"}}},
+        providers={},
+    )
+    monkeypatch.setattr(cli, "REPO_ROOT", repo)
+
+    def provenance_of() -> dict:
+        assert cli.main(["--config", str(config), "projects", "status", "proj", "--remote", "--json"]) == 0
+        return json.loads(capsys.readouterr().out)["projects"]["proj"]["provenance"]
+
+    # jj's empty working copy on top of the pushed commit holds the pushed files.
+    prov = provenance_of()
+    assert prov["local"]["revision"] == pushed
+    assert prov["branch"]["matches_local"] is True
+
+    (work / "a.txt").write_text("two\n")
+    prov = provenance_of()
+    working_copy = _run(["jj", "log", "-r", "@", "--no-graph", "-T", "commit_id"], work)
+    assert prov["local"]["revision"] == working_copy != pushed
+    assert (prov["branch"]["ahead"], prov["branch"]["behind"]) == (1, 0)
+
+
+@pytest.mark.parametrize("track", [{"branch": "no-colon"}, {"pr": "owner/repo"}, {"remote": "x"}])
+def test_track_config_rejects_malformed_specs(tmp_path, track):
+    from sp_interop.core.config import load_config
+    from sp_interop.core.errors import ConfigurationError
+
+    config = tmp_path / "interop.yaml"
+    config.write_text(yaml.safe_dump({"checkouts": {"proj": {"path": str(tmp_path), "track": track}}}))
+    with pytest.raises(ConfigurationError, match="track"):
+        load_config(config)

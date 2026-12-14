@@ -7,6 +7,10 @@ checkouts:
   coldcard:
     path: ~/src/coldcard-firmware
     revision: null
+    # Optional, for `projects status --remote`: the pushed branch and PR this checkout follows.
+    # track:
+    #   branch: OWNER/coldcard-firmware:BRANCH
+    #   pr: Coldcard/firmware#NUMBER
   jade:
     path: ~/src/Jade
     revision: null

@@ -216,7 +216,7 @@ detection, revision discovery, branch/commit switching, and 1-click rebuilds. Re
 #### CLI Signature
 
 ```text
-sp-interop projects status [ID ...] [--hello] [--json]
+sp-interop projects status [ID ...] [--hello] [--remote] [--json]
 sp-interop projects build <ID ... | --all> [--json] [--progress-json]
 sp-interop projects revisions <ID> [--limit N] [--json]
 sp-interop projects switch <ID> <REV> [--build] [--force] [--json]
@@ -267,6 +267,26 @@ sp-interop projects init [--kit] [--dry-run] [--in-place] [--json]
     "operations": ["hello", "reset", "sp-create", "sp-resolve", "finalize", "extract", "judge", "scan"],
     "missing_roles": []
   }
+}
+```
+
+  `provenance` is `null` unless `status --remote` is passed. With it, each checkout is compared
+  with the branch it tracks (`track.branch` in interop.yaml, `OWNER/REPO:BRANCH`, or else the
+  upstream of the checked-out git branch) and with `track.pr` (`OWNER/REPO#NUMBER`). Remote
+  heads come from `git ls-remote` and `gh pr view`; nothing is fetched, so `ahead` and
+  `behind` are `null` when the checkout lacks the remote commit. `local` is the checkout's own
+  revision: the jj working-copy commit when it has changes, else git HEAD. `exists` says
+  whether the branch is on the remote; `ahead` counts local commits it lacks.
+
+```json
+"provenance": {
+  "local": {"ref": "sp-core-bip375-v1.2.0", "revision": "e7ad8242..."},
+  "branch": {"spec": "macgyver13/coldcard-firmware:sp-core-bip375-v1.2.0", "source": "config",
+             "revision": null, "exists": false, "error": null,
+             "matches_local": null, "ahead": null, "behind": null},
+  "pr": {"spec": "Coldcard/firmware#587", "state": "OPEN", "head_ref": "macgyver13:silentpayments-bip375-psbt",
+         "revision": "0075b19d...", "updated_at": "2026-08-07T00:00:00Z", "url": "https://github.com/...",
+         "error": null, "matches_local": false, "ahead": 372, "behind": 23}
 }
 ```
 

@@ -376,9 +376,12 @@
     }
   }
 
-  async function loadProjects(runHello) {
+  async function loadProjects(runHello, remote) {
     try {
-      const url = runHello ? "/api/projects?hello=1" : "/api/projects";
+      const params = [];
+      if (runHello) params.push("hello=1");
+      if (remote) params.push("remote=1");
+      const url = "/api/projects" + (params.length ? "?" + params.join("&") : "");
       const data = await apiGet(url);
       state.projects = data.projects || {};
       renderProjectsTable();
@@ -1968,6 +1971,62 @@
     );
   }
 
+  // Mirrors the CLI's _relation in provenance.py.
+  function provenanceRelation(block) {
+    if (block.matches_local) return "matches local";
+    if (block.ahead == null) {
+      return block.matches_local === false ? "differs from local; not fetched" : "no local revision";
+    }
+    return "local " + block.ahead + " ahead, " + block.behind + " behind";
+  }
+
+  function provenanceRelationBadge(block) {
+    return '<span class="badge ' + (block.matches_local ? "badge-ok" : "badge-differs") + '">' +
+      escapeHtml(provenanceRelation(block)) + "</span>";
+  }
+
+  function renderProvenanceHtml(prov) {
+    if (!prov) return "";
+    const local = prov.local || {};
+    const lines = [
+      '<div class="mono"><span class="muted">local</span> ' + escapeHtml(local.ref || "detached") +
+      " @ " + escapeHtml((local.revision || "-").slice(0, 8)) + "</div>",
+    ];
+
+    const br = prov.branch;
+    let brHtml;
+    if (!br) {
+      brHtml = '<span class="muted">none (set track.branch in interop.yaml)</span>';
+    } else if (br.error) {
+      brHtml = escapeHtml(br.spec) + ' <span class="badge badge-error" title="' + escapeHtml(br.error) + '">error</span>' +
+        '<div class="muted">' + escapeHtml(br.error) + "</div>";
+    } else if (!br.exists) {
+      brHtml = escapeHtml(br.spec) + ' <span class="badge badge-fail">NOT PUSHED</span>';
+    } else {
+      brHtml = escapeHtml(br.spec) + " @ " + escapeHtml(br.revision.slice(0, 8)) + " " + provenanceRelationBadge(br);
+    }
+    lines.push('<div class="mono"><span class="muted">tracked</span> ' + brHtml + "</div>");
+
+    const pr = prov.pr;
+    if (pr) {
+      const prLabel = pr.url
+        ? '<a href="' + escapeHtml(pr.url) + '" target="_blank" rel="noopener">' + escapeHtml(pr.spec) + "</a>"
+        : escapeHtml(pr.spec);
+      let prHtml;
+      if (pr.error) {
+        prHtml = prLabel + ' <span class="badge badge-error" title="' + escapeHtml(pr.error) + '">error</span>' +
+          '<div class="muted">' + escapeHtml(pr.error) + "</div>";
+      } else {
+        prHtml = prLabel + ' <span class="badge badge-info">' + escapeHtml(pr.state || "?") + "</span> " +
+          escapeHtml(pr.head_ref || "") + " @ " + escapeHtml((pr.revision || "-").slice(0, 8)) +
+          '<div><span class="muted">updated ' + escapeHtml((pr.updated_at || "").slice(0, 10)) + "</span> " +
+          provenanceRelationBadge(pr) + "</div>";
+      }
+      lines.push('<div class="mono"><span class="muted">pr</span> ' + prHtml + "</div>");
+    }
+    return '<div class="prov-block mt-xs">' + lines.join("") + "</div>";
+  }
+
   function renderProjectsTable() {
     const entries = Object.values(state.projects);
     const installedCount = entries.filter((p) => p.installed).length;
@@ -1999,7 +2058,8 @@
           "</div>" +
           '<div class="mono muted mt-xs">' + escapeHtml(shortRev(ck.head_revision)) +
           (ck.dirty ? (' <span class="badge badge-dirty" title="' + escapeHtml(uncommitted.join("\n")) + '">dirty (' + uncommitted.length + ")</span>") : "") +
-          "</div>";
+          "</div>" +
+          renderProvenanceHtml(p.provenance);
       }
 
       const mismatch = tested.revision_matches_checkout === false;
@@ -2562,6 +2622,17 @@
       } finally {
         btn.disabled = false;
         btn.textContent = "Verify All (--hello)";
+      }
+    };
+    $("projects-remote-btn").onclick = async () => {
+      const btn = $("projects-remote-btn");
+      btn.disabled = true;
+      btn.textContent = "Checking...";
+      try {
+        await loadProjects(false, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Check Remotes";
       }
     };
 

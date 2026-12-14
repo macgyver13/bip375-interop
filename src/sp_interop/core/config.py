@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from .suites import SuiteName
 
 LOCK_NAME = "interop.lock"
 VCS_KINDS = ("git", "jj", "gitbutler")
+_TRACK_BRANCH = re.compile(r"^[\w.-]+/[\w.-]+:\S+$")
+_TRACK_PR = re.compile(r"^[\w.-]+/[\w.-]+#\d+$")
 
 
 def read_lock(path: Path) -> dict[str, str]:
@@ -63,7 +66,15 @@ def load_config(path: Path) -> HarnessConfig:
         vcs = item.get("vcs")
         if vcs is not None and vcs not in VCS_KINDS:
             raise ConfigurationError(f"checkout {name}: vcs must be one of {VCS_KINDS}, got {vcs!r}")
-        checkouts[name] = Checkout(name, checkout_path, revision or pinned, vcs)
+        track = item.get("track") or {}
+        if not isinstance(track, dict) or set(track) - {"branch", "pr"}:
+            raise ConfigurationError(f"checkout {name}: track takes only branch and pr")
+        branch, pr = track.get("branch"), track.get("pr")
+        if branch is not None and not _TRACK_BRANCH.match(str(branch)):
+            raise ConfigurationError(f"checkout {name}: track.branch must be OWNER/REPO:BRANCH, got {branch!r}")
+        if pr is not None and not _TRACK_PR.match(str(pr)):
+            raise ConfigurationError(f"checkout {name}: track.pr must be OWNER/REPO#NUMBER, got {pr!r}")
+        checkouts[name] = Checkout(name, checkout_path, revision or pinned, vcs, branch, pr)
     suites = value.get("suites")
     if suites is not None:
         known = {suite.value for suite in SuiteName}
