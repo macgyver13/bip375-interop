@@ -157,9 +157,9 @@ def test_coordinator_real_create_and_judge(tmp_path: Path):
     assert len(sp_outputs) == 1
     assert sp_outputs[0].get(b"\x04") is None or sp_outputs[0].get(b"\x04") == b""
 
-    # Step 2: Judge parses the created PSBTv2
+    # Step 2: Judge parses the created PSBTv2; unfinalized, so drongo gives no verdict
     verdict = adapter.judge(psbt_created)
-    assert verdict["verdict"] == "accept"
+    assert verdict["verdict"] == "n/a"
 
     # Step 3: Resolve is honestly unsupported by Drongo
     psbt_resolved = tmp_path / "resolved.psbt"

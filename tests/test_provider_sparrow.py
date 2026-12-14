@@ -43,9 +43,10 @@ def test_judge_delegates_to_drongo(start_provider):
     created = client.call("sp-create", {"manifest": _manifest()})
     assert created.ok, created.error
 
+    # Drongo validates an unfinalized PSBT's silent payment fields only against a wallet's keys.
     verdict = client.call("judge", {"psbt": created.output["psbt"], "stage": "create"})
     assert verdict.ok, verdict.error
-    assert verdict.output["verdict"] == "accept"
+    assert verdict.output["verdict"] == "n/a"
     assert "drongo:" in verdict.output["reason"]
 
     bad = client.call("judge", {"psbt": base64.b64encode(b"not-a-psbt").decode(), "stage": "sign"})

@@ -218,8 +218,11 @@ public class Main {
                 result.addProperty("verdict", "accept");
                 result.addProperty("reason", "drongo: parsed and validateSilentPayments passed on finalized PSBT");
             } else {
-                result.addProperty("verdict", "accept");
-                result.addProperty("reason", "drongo: PSBT parsed and verified signatures (unfinalized)");
+                // Drongo validates an unfinalized PSBT's silent payment fields only against the
+                // input keys of a wallet (Wallet.verifySilentPaymentScripts), so parsing is all
+                // it judges here.
+                result.addProperty("verdict", "n/a");
+                result.addProperty("reason", "drongo: PSBT parsed; unfinalized silent payment fields need a wallet to validate");
             }
         } catch(PSBTParseException | IllegalArgumentException | IllegalStateException e) {
             result.addProperty("verdict", "reject");
