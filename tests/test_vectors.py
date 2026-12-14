@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from embit.script import Script
+from embit.transaction import Transaction, TransactionInput, TransactionOutput
+
 from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
 from sp_interop.core.test_seeds import mnemonic_for
 from sp_interop import cli, vectors
@@ -51,7 +54,7 @@ def test_missing_extra_and_changed_fields_are_reported():
     expected = _psbt(input_extra=[(b"\x1d" + SCAN, b"\x02" * 33)])
     assert vectors.compare(expected, _psbt()) == [
         vectors.Difference("input[0]", "1d" + SCAN.hex(), "missing", "02" * 33)]
-    actual = _psbt(globals_extra=[(b"\x03", b"\x00" * 4)], input_extra=[(b"\x1d" + SCAN, b"\x03" * 33)])
+    actual = _psbt(globals_extra=[(b"\x07" + SCAN, b"\x02" * 33)], input_extra=[(b"\x1d" + SCAN, b"\x03" * 33)])
     differences = vectors.compare(expected, actual)
     assert [(d.scope, d.kind) for d in differences] == [("global", "extra"), ("input[0]", "value")]
     assert "differs: expected" in str(differences[1])
@@ -78,8 +81,62 @@ def test_deterministic_signatures_and_witnesses_compare_by_value():
 
 def test_output_count_difference():
     differences = vectors.compare(_psbt(outputs=2), _psbt(outputs=1))
-    assert differences == [vectors.Difference("global", "05", "value", "02", "01"),
-                           vectors.Difference("outputs", "", "count", "2", "1")]
+    assert differences == [vectors.Difference("outputs", "", "count", "2", "1")]
+
+
+def test_fields_outside_the_silent_payment_spec_are_not_compared():
+    # Fallback locktime, an xpub and the sequence: optional or unrelated to silent
+    # payments, so a conforming role may add or change them.
+    actual = _psbt(globals_extra=[(b"\x03", b"\x00" * 4), (b"\x01" + b"\x05" * 78, b"\x00" * 8)],
+                   input_extra=[(b"\x10", b"\xfd\xff\xff\xff")])
+    assert vectors.compare(_psbt(), actual) == []
+
+
+def test_tx_version_and_output_amount_are_compared():
+    version = vectors.compare(_psbt(), _psbt().replace(b"\x02\x00\x00\x00", b"\x03\x00\x00\x00", 1))
+    assert [(d.scope, d.key, d.kind) for d in version] == [("global", "02", "value")]
+    amount = vectors.compare(_psbt(), _psbt().replace((1000).to_bytes(8, "little"), (999).to_bytes(8, "little")))
+    assert [(d.scope, d.key, d.kind) for d in amount] == [("output[0]", "03", "value")]
+
+
+def test_tx_modifiable_compares_by_meaning():
+    cleared = [(b"\x06", b"\x00")]
+    assert vectors.compare(_psbt(globals_extra=cleared), _psbt()) == []
+    assert vectors.compare(_psbt(), _psbt(globals_extra=cleared)) == []
+    left_set = vectors.compare(_psbt(globals_extra=cleared), _psbt(globals_extra=[(b"\x06", b"\x03")]))
+    assert [(d.scope, d.key, d.kind) for d in left_set] == [("global", "06", "value")]
+    assert [d.kind for d in vectors.compare(_psbt(globals_extra=[(b"\x06", b"\x03")]), _psbt())] == ["value"]
+
+
+def test_sighash_type_compares_by_meaning():
+    sighash_all = [(b"\x03", b"\x01\x00\x00\x00")]
+    # Absent means SIGHASH_ALL on a non-taproot input.
+    assert vectors.compare(_psbt(), _psbt(input_extra=sighash_all)) == []
+    assert [d.kind for d in vectors.compare(_psbt(), _psbt(input_extra=[(b"\x03", b"\x02\x00\x00\x00")]))] == ["value"]
+    # On a taproot input absent means SIGHASH_DEFAULT, so an explicit SIGHASH_ALL differs.
+    taproot_utxo = [(b"\x01", (1000).to_bytes(8, "little") + b"\x22\x51\x20" + b"\x66" * 32)]
+    assert vectors.compare(_psbt(input_extra=taproot_utxo),
+                           _psbt(input_extra=[*taproot_utxo, (b"\x03", b"\x00" * 4)])) == []
+    assert [d.kind for d in vectors.compare(_psbt(input_extra=taproot_utxo),
+                                            _psbt(input_extra=[*taproot_utxo, *sighash_all]))] == ["value"]
+    # With only NON_WITNESS_UTXO the spent output (index 0 in _psbt) decides.
+    prev = Transaction(vin=[TransactionInput(b"\x00" * 32, 0)],
+                       vout=[TransactionOutput(1000, Script(b"\x51\x20" + b"\x66" * 32))]).serialize()
+    taproot_prev = [(b"\x00", prev)]
+    assert vectors.compare(_psbt(input_extra=[*taproot_prev, (b"\x03", b"\x00" * 4)]),
+                           _psbt(input_extra=taproot_prev)) == []
+    assert [d.kind for d in vectors.compare(_psbt(input_extra=taproot_prev),
+                                            _psbt(input_extra=[*taproot_prev, *sighash_all]))] == ["value"]
+
+
+def test_silent_payment_spend_fields_are_compared():
+    spend_bip32 = (b"\x1f" + PUB, b"\x01" * 8)
+    tweak = (b"\x20", b"\x55" * 32)
+    expected = _psbt(input_extra=[spend_bip32, tweak])
+    assert vectors.compare(expected, expected) == []
+    differences = vectors.compare(expected, _psbt(input_extra=[(b"\x20", b"\x56" * 32)]))
+    assert [(d.scope, d.key[:2], d.kind) for d in differences] == [("input[0]", "1f", "missing"),
+                                                                    ("input[0]", "20", "value")]
 
 
 # Against the BIP-375 vectors
@@ -206,10 +263,10 @@ def test_btclib_role_tier(library_report):
     validate_vector_matrix(library_report)
     cells = _workflow_cells(library_report, "btclib")
     for step in ("workflow1-step2", "workflow2-step2", "workflow3-step2"):
-        # The manifest always carries a sighash type and btclib adds a fallback
-        # locktime; neither is in the Updater's PSBT, and the reference accepts both.
-        assert cells[step]["status"] == "differs", cells[step]
-        assert all(" extra = " in d for d in cells[step]["differences"])
+        # btclib adds SIGHASH_ALL and a fallback locktime the Updater's PSBT omits:
+        # the first means what an absent sighash type means, the second is outside
+        # the silent payment fields, so neither is a difference.
+        assert cells[step]["status"] == "pass", cells[step]
     assert cells["workflow3-step3"]["status"] == "pass"  # contribute
     for step in ("workflow1-step3", "workflow2-step3", "workflow3-step4", "workflow3-step5"):
         # Low-R grinding may change an ECDSA signature: differs, never fail.

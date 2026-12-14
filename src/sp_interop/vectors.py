@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from embit.transaction import Transaction
 
 from sp_interop.core.errors import InteropError
-from sp_interop.core.psbt_maps import PsbtMap, parse_psbt
+from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, parse_psbt
 
 from . import findings as findings_module
 from .commitment import commitment
@@ -41,15 +41,31 @@ RESULTS = CELL_STATUSES
 DEVICE_TIMEOUT = 300
 
 # PSBT key types this module reads, by map.
-_GLOBAL_SHARE, _GLOBAL_DLEQ = 0x07, 0x08
+_GLOBAL_TX_VERSION, _GLOBAL_TX_MODIFIABLE, _GLOBAL_SHARE, _GLOBAL_DLEQ = 0x02, 0x06, 0x07, 0x08
+_IN_NON_WITNESS_UTXO, _IN_REDEEM_SCRIPT, _IN_FINAL_SCRIPTSIG, _IN_FINAL_WITNESS = 0x00, 0x04, 0x07, 0x08
 _IN_WITNESS_UTXO, _IN_PARTIAL_SIG, _IN_SIGHASH, _IN_BIP32 = 0x01, 0x02, 0x03, 0x06
 _IN_TXID, _IN_VOUT, _IN_SEQUENCE, _IN_TAP_BIP32 = 0x0E, 0x0F, 0x10, 0x16
-_IN_TAP_KEY_SIG, _IN_TAP_SCRIPT_SIG, _IN_SHARE, _IN_DLEQ = 0x13, 0x14, 0x1D, 0x1E
+_IN_TAP_KEY_SIG, _IN_TAP_SCRIPT_SIG, _IN_TAP_INTERNAL_KEY = 0x13, 0x14, 0x17
+_IN_SHARE, _IN_DLEQ, _IN_SP_SPEND_BIP32, _IN_SP_TWEAK = 0x1D, 0x1E, 0x1F, 0x20
 _OUT_AMOUNT, _OUT_SCRIPT, _OUT_SP_INFO, _OUT_SP_LABEL = 0x03, 0x04, 0x09, 0x0A
 # Fields whose value depends on aux randomness (DLEQ proofs, Schnorr signatures):
 # compared by presence here and by verification through the reference judge.
 _RANDOMIZED = {"global": {_GLOBAL_DLEQ}, "input": {_IN_DLEQ, _IN_TAP_KEY_SIG, _IN_TAP_SCRIPT_SIG}}
 _SIGNATURES = (_IN_PARTIAL_SIG, _IN_TAP_KEY_SIG)
+# The fields a role's output is compared on: those the silent payment specs (BIP-352,
+# BIP-375 and BIP-376) define or depend on, from eligibility and the input hash to shares, proofs,
+# signatures and output scripts, plus the tx version and output amounts that fix the
+# transaction a create or update role builds. Optional BIP-174/370 fields outside it, such
+# as the fallback locktime, may differ between conforming implementations and are not compared.
+_SP_FIELDS = {
+    "global": {_GLOBAL_TX_VERSION, _GLOBAL_TX_MODIFIABLE, _GLOBAL_SHARE, _GLOBAL_DLEQ},
+    "input": {_IN_NON_WITNESS_UTXO, _IN_WITNESS_UTXO, _IN_PARTIAL_SIG, _IN_SIGHASH, _IN_REDEEM_SCRIPT,
+              _IN_BIP32, _IN_FINAL_SCRIPTSIG, _IN_FINAL_WITNESS, _IN_TXID, _IN_VOUT, _IN_TAP_KEY_SIG,
+              _IN_TAP_SCRIPT_SIG, _IN_TAP_BIP32, _IN_TAP_INTERNAL_KEY, _IN_SHARE, _IN_DLEQ,
+              _IN_SP_SPEND_BIP32, _IN_SP_TWEAK},
+    "output": {_OUT_AMOUNT, _OUT_SCRIPT, _OUT_SP_INFO, _OUT_SP_LABEL},
+}
+_SIGHASH_ALL, _SIGHASH_DEFAULT = (1).to_bytes(4, "little"), (0).to_bytes(4, "little")
 
 
 class VectorError(InteropError):
@@ -79,26 +95,58 @@ class Difference:
 def compare(expected: bytes, actual: bytes) -> list[Difference]:
     """Field differences between two PSBTs, map by map.
 
-    Field order is not significant. Every field must be present on both sides;
-    values must be equal except for the randomized fields (DLEQ proofs and
-    Schnorr signatures), which only have to be present.
+    Only the silent payment fields (``_SP_FIELDS``) are compared, and field order
+    is not significant. Each must be present on both sides with equal values,
+    except the randomized fields (DLEQ proofs and Schnorr signatures), which only
+    have to be present. Two fields compare by meaning: an absent TX_MODIFIABLE
+    is zero, and an absent sighash type is SIGHASH_DEFAULT on a taproot input and
+    SIGHASH_ALL on any other.
     """
 
     want, got = parse_psbt(expected), parse_psbt(actual)
-    differences = _compare_map("global", want.globals, got.globals, _RANDOMIZED["global"])
-    for name, want_maps, got_maps in (("input", want.inputs, got.inputs),
-                                      ("output", want.outputs, got.outputs)):
-        if len(want_maps) != len(got_maps):
-            differences.append(Difference(f"{name}s", "", "count", str(len(want_maps)), str(len(got_maps))))
-        for index, (want_map, got_map) in enumerate(zip(want_maps, got_maps)):
-            differences += _compare_map(f"{name}[{index}]", want_map, got_map,
-                                        _RANDOMIZED.get(name, set()))
+    differences = _compare_map("global", want.globals, got.globals, "global",
+                               {bytes([_GLOBAL_TX_MODIFIABLE]): b"\x00"})
+    if len(want.inputs) != len(got.inputs):
+        differences.append(Difference("inputs", "", "count", str(len(want.inputs)), str(len(got.inputs))))
+    for index, (want_map, got_map) in enumerate(zip(want.inputs, got.inputs)):
+        sighash = _SIGHASH_DEFAULT if _is_taproot(want_map) else _SIGHASH_ALL
+        differences += _compare_map(f"input[{index}]", want_map, got_map, "input",
+                                    {bytes([_IN_SIGHASH]): sighash})
+    if len(want.outputs) != len(got.outputs):
+        differences.append(Difference("outputs", "", "count", str(len(want.outputs)), str(len(got.outputs))))
+    for index, (want_map, got_map) in enumerate(zip(want.outputs, got.outputs)):
+        differences += _compare_map(f"output[{index}]", want_map, got_map, "output", {})
     return differences
 
 
-def _compare_map(scope: str, want: PsbtMap, got: PsbtMap, randomized: set[int]) -> list[Difference]:
-    want_fields = {entry.key: entry for entry in want.entries}
-    got_fields = {entry.key: entry for entry in got.entries}
+def _is_taproot(item: PsbtMap) -> bool:
+    if item.get(bytes([_IN_TAP_INTERNAL_KEY])) is not None:
+        return True
+    utxo = item.get(bytes([_IN_WITNESS_UTXO]))
+    if utxo is not None:
+        # amount (8 bytes), then a 34-byte script: OP_1 PUSH32 <output key>
+        return len(utxo) == 43 and utxo[8:11] == b"\x22\x51\x20"
+    # Without WITNESS_UTXO the spent output's script is in the previous transaction.
+    prev, vout = item.get(bytes([_IN_NON_WITNESS_UTXO])), item.get(bytes([_IN_VOUT]))
+    if prev is None or vout is None:
+        return False
+    script = Transaction.parse(prev).vout[int.from_bytes(vout, "little")].script_pubkey.data
+    return len(script) == 34 and script[:2] == b"\x51\x20"
+
+
+def _compare_map(scope: str, want: PsbtMap, got: PsbtMap, kind: str,
+                 implied: Mapping[bytes, bytes]) -> list[Difference]:
+    """Differences in one map's silent payment fields; ``implied`` gives the value an absent field means."""
+    fields = _SP_FIELDS[kind]
+    randomized = _RANDOMIZED.get(kind, set())
+
+    def present(item: PsbtMap) -> dict[bytes, PsbtEntry]:
+        out = {entry.key: entry for entry in item.entries if entry.key_type in fields}
+        for key, value in implied.items():
+            out.setdefault(key, PsbtEntry(key, value))
+        return out
+
+    want_fields, got_fields = present(want), present(got)
     differences = []
     for key, entry in want_fields.items():
         if key not in got_fields:
