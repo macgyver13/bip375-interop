@@ -14,6 +14,8 @@ import pytest
 import yaml
 
 from sp_interop import cli
+from sp_interop.core.config import load_config
+from sp_interop.manifest import Registry
 from sp_interop.adapters.spdk import spdk_patch_args
 from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
 from sp_interop.core.stamp import Source, read_revisions, record as record_stamp, stamp_path
@@ -742,6 +744,105 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
     assert cli.main(["--config", str(config), "projects", "check", "missing", "--json"]) == 2
     miss_out = json.loads(capsys.readouterr().out)
     assert miss_out["installed"] is False
+
+
+# internal-test
+
+
+_COLDCARD_MANIFEST = {
+    "id": "coldcard",
+    "name": "Coldcard",
+    "kind": "device",
+    "checkout": "coldcard",
+    "launch": {"module": "sp_interop.providers.coldcard"},
+    "roles": ["sign"],
+}
+
+
+def test_projects_internal_test_exit_codes_and_payload(tmp_path, monkeypatch, capsys):
+    from sp_interop.adapters.coldcard import ColdcardAdapter
+
+    coldcard = tmp_path / "coldcard"
+    head = _init_git_repo(coldcard, {
+        "unix/Makefile": "", "testing/run_sim_tests.py": "", "testing/test_silentpayments.py": "",
+        "testing/test_bip375_vectors.py": "", "testing/test_bip352_vectors.py": "",
+    })
+    (coldcard / "testing" / "test_silentpayments.py").write_text("# edited\n")
+    caravan = tmp_path / "caravan"
+    _init_git_repo(caravan, {"a.py": ""})
+    repo, config = _make_harness_repo(
+        tmp_path,
+        checkouts={"coldcard": {"path": str(coldcard)}, "caravan": {"path": str(caravan)}},
+        providers={"coldcard": _COLDCARD_MANIFEST,
+                   "caravan": {**_COLDCARD_MANIFEST, "id": "caravan", "checkout": "caravan"}},
+    )
+    monkeypatch.setattr(cli, "REPO_ROOT", repo)
+    junit = (
+        '<testsuite><testcase classname="test_a" name="test_ok"/>'
+        '<testcase classname="test_a" name="test_bad"><failure message="AssertionError: nope"/></testcase>'
+        "</testsuite>"
+    )
+    pytest_code = {"value": 0}
+
+    def fake_run(self, junit_path, *, on_line=None):
+        if on_line is not None:
+            on_line("collected 2 items")
+        if pytest_code["value"] in (0, 1):
+            junit_path.write_text(junit)
+        return pytest_code["value"]
+
+    monkeypatch.setattr(ColdcardAdapter, "run_internal_test", fake_run)
+    argv = ["--config", str(config), "projects", "internal-test", "coldcard", "--json"]
+
+    for pytest_exit, expected in ((0, 0), (1, 1), (2, 2), (4, 2), (5, 2)):
+        pytest_code["value"] = pytest_exit
+        assert cli.main(argv) == expected
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["action"] == "internal-test"
+        assert payload["pytest_exit_code"] == pytest_exit
+        assert payload["ok"] is (expected == 0)
+        assert payload["checkout"]["head_revision"] == head
+        assert payload["checkout"]["uncommitted_files"] == ["testing/test_silentpayments.py"]
+        if pytest_exit in (0, 1):
+            assert payload["error"] is None
+            assert payload["counts"] == {"pass": 1, "fail": 1, "error": 0, "skip": 0}
+            assert payload["failures"] == [
+                {"test": "test_a::test_bad", "outcome": "fail", "reason": "AssertionError: nope"}
+            ]
+        else:
+            assert payload["counts"] is None
+            assert payload["error"]
+    assert payload["error"] == "pytest collected no tests (exit 5)\ncollected 2 items"
+
+    # --progress-json streams output lines the way `projects build` does.
+    pytest_code["value"] = 0
+    assert cli.main([*argv, "--progress-json"]) == 0
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [e["event"] for e in events] == ["run_start", "build_log", "run_done"]
+    assert events[1]["line"] == "collected 2 items" and events[1]["project"] == "coldcard"
+    assert all("run_id" not in e for e in events)
+
+    assert cli.main(["--config", str(config), "projects", "internal-test", "caravan"]) == 2
+    assert "has no internal test" in capsys.readouterr().err
+
+    status = projects_status(Registry.load(repo, load_config(config)))["projects"]
+    assert status["coldcard"]["internal_test"] is True
+    assert status["caravan"]["internal_test"] is False
+
+
+def test_projects_internal_test_missing_checkout_exits_2(tmp_path, monkeypatch, capsys):
+    repo, config = _make_harness_repo(
+        tmp_path,
+        checkouts={"coldcard": {"path": str(tmp_path / "absent")}},
+        providers={"coldcard": _COLDCARD_MANIFEST},
+    )
+    monkeypatch.setattr(cli, "REPO_ROOT", repo)
+    assert cli.main(["--config", str(config), "projects", "internal-test", "coldcard"]) == 2
+    assert "checkout is missing" in capsys.readouterr().err
+
+    (tmp_path / "absent").mkdir()
+    assert cli.main(["--config", str(config), "projects", "internal-test", "coldcard"]) == 2
+    assert "invalid checkout" in capsys.readouterr().err
 
 
 # init

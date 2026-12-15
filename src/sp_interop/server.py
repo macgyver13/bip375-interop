@@ -1002,6 +1002,15 @@ class InteropRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.ACCEPTED, job.summary_dict())
             return
 
+        m_internal = re.fullmatch(r"/api/projects/([^/]+)/internal-test", path)
+        if m_internal:
+            project_id = _validate_project_id(m_internal.group(1))
+            subargs = ["projects", "internal-test", project_id, "--json", "--progress-json"]
+            allow_dirty = True if "allow_dirty" not in body else bool(body.get("allow_dirty"))
+            job = self._start_cli_job("internal-test", subargs, allow_dirty=allow_dirty)
+            self._send_json(HTTPStatus.ACCEPTED, job.summary_dict())
+            return
+
         if path == "/api/vectors/run":
             subargs = ["vectors", "run"]
             if body.get("vectors"):

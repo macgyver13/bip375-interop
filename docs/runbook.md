@@ -124,12 +124,17 @@ tested revisions, builds, branch switches, and one-click per-project vector test
   - Shows **MISMATCH** warnings when `revision_matches_checkout` is false and **STALE**
     warnings when tracked sources changed since the last build stamp.
 - **Actions**:
-  - **Test**: Runs `sp-interop projects check <id> --progress-json` against the checkout's
+  - **External test**: Runs `sp-interop projects check <id> --progress-json` against the checkout's
     current branch/commit (including dirty working trees) and opens a visual **Project Test**
     summary card with `P / F / D / U` score pills (overall and per role), itemized
     **Failures** and **Differs** tables (click any row to inspect PSBT maps and judge
     votes), **Open Matrix**, **Rebuild & Re-test** when stale, and a collapsible **Details**
     JSON toggle.
+  - **Internal test** (Coldcard only): Runs `sp-interop projects internal-test <id>
+    --progress-json`, streams pytest output in the job log drawer, and opens an **Internal
+    Test** card with the verdict, pass/fail/error/skip counts, the checkout revision and dirty
+    state, and each failing test with its reason. It does not change the External test score
+    and writes nothing under `artifacts/runs`.
   - **Rebuild**: Runs `sp-interop projects build <id> --progress-json` and streams compiler
     output in the job log drawer.
   - **Switch Rev**: Opens a revision modal populated from `sp-interop projects revisions`
@@ -146,7 +151,19 @@ upstream Python signer code directly from their configured checkouts:
 - **`coldcard`**: Runs the Coldcard simulator (unix MicroPython port of the firmware) as a
   headless worker. Needs a built simulator and `<coldcard checkout>/ENV/bin/python`; the
   harness venv does not need `ckcc` or `hid`. `sp-interop projects build coldcard` runs the
-  simulator build from Coldcard's README.
+  simulator build from Coldcard's README. `sp-interop projects internal-test coldcard` runs
+  Coldcard's own `test_bip352_vectors.py`, `test_bip375_vectors.py` and
+  `test_silentpayments.py` (excluding `onetime`, `veryslow` and `manual` markers) from
+  `testing/` against a private `--segregate` simulator, with no retries. It sets `PYSECP_SO`
+  to `/opt/homebrew/lib/libsecp256k1.dylib` when unset, gives pytest a private `TMPDIR` so
+  parallel Coldcard test runs do not overwrite each other's parameters, reads counts and failures from
+  pytest's junit XML, and on exit or cancel stops the simulator's process group and removes
+  only the files named by its own pids: `/tmp/ckcc-simulator-<pid>.sock`,
+  `/tmp/cc-simulators/<pid>`, and the `ckcc-client-<pid>-<pytest pid>-*.sock` names a killed
+  pytest leaves behind. Exit 0 is a
+  pass, 1 a test failure, 2 anything that kept the tests from running (missing build,
+  simulator not ready, conftest import error, no tests collected). It does not use
+  `testing/run_sim_tests.py`.
 - **`jade`**: Boots `build/flash_image.bin` in `qemu-system-xtensa` (on `PATH` or under
   `~/.espressif/tools/qemu-xtensa/`) and talks to it over JadeAPI. `sp-interop projects
   build jade` requires `IDF_PATH` set to an ESP-IDF checkout.

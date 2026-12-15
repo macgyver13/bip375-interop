@@ -843,3 +843,42 @@ def test_server_project_check_defaults_dirty_and_extracts_run_id(live_server, tm
     assert done["result"]["vectors"]["findings"][0]["id"] == "invalid:33"
 
 
+
+
+def test_server_project_internal_test_runs_cli_job_without_run_id(live_server, tmp_path, monkeypatch):
+    """POST /api/projects/<id>/internal-test starts `projects internal-test` as a job, not a vector run."""
+    base = live_server["base_url"]
+    ctx = live_server["ctx"]
+    runs_before = sorted(p.name for p in (ctx.artifact_root() / "runs").iterdir())
+
+    fake_cli = tmp_path / "fake_internal_test_cli.py"
+    fake_cli.write_text(
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "assert args[-5:] == ['projects', 'internal-test', 'coldcard', '--json', '--progress-json'], args\n"
+        "assert '--allow-dirty' in args, args\n"
+        "sys.stderr.write(json.dumps({'event': 'build_log', 'project': 'coldcard', 'step': 'pytest', 'line': 'PASSED'}) + '\\n')\n"
+        "payload = {'schema': 'sp-interop.projects/1', 'action': 'internal-test', 'project': 'coldcard',\n"
+        "           'ok': False, 'pytest_exit_code': 1, 'counts': {'pass': 140, 'fail': 1, 'error': 0, 'skip': 0},\n"
+        "           'failures': [{'test': 'test_a::test_bad', 'outcome': 'fail', 'reason': 'nope'}]}\n"
+        "sys.stdout.write(json.dumps(payload))\n"
+        "sys.exit(1)\n"
+    )
+    real_cli_argv = ctx.cli_argv
+    monkeypatch.setattr(
+        ctx, "cli_argv",
+        lambda subargs, *, allow_dirty=False: [sys.executable, str(fake_cli), *real_cli_argv(subargs, allow_dirty=allow_dirty)[3:]],
+    )
+
+    status, job = _http_json(f"{base}/api/projects/coldcard/internal-test", method="POST", body={})
+    assert status == 202
+    assert job["kind"] == "internal-test"
+
+    events = _read_sse_events(f"{base}/api/jobs/{job['job_id']}/events")
+    assert any(ev == "progress" and data.get("line") == "PASSED" for ev, data in events)
+    done = [data for ev, data in events if ev == "job_done"][0]
+    assert done["status"] == "completed"
+    assert done["exit_code"] == 1
+    assert done["report_run_id"] is None
+    assert done["result"]["counts"]["pass"] == 140
+    assert sorted(p.name for p in (ctx.artifact_root() / "runs").iterdir()) == runs_before

@@ -42,6 +42,8 @@
 
     // Per-project latest test results in this session
     projectTests: {},
+    // Per-project latest internal test (the project's own suite) results; kept apart from the vector score
+    projectInternalTests: {},
   };
 
   // ---------------------------------------------------------------------------
@@ -257,7 +259,7 @@
     state.jobLogLines = [];
     appendJobLog("$ " + (job.command || []).join(" "));
     updateJobUI(job);
-    if (job.kind === "build" || job.kind === "switch" || job.kind === "check") {
+    if (job.kind === "build" || job.kind === "switch" || job.kind === "check" || job.kind === "internal-test") {
       $("job-log-drawer").classList.remove("hidden");
     }
 
@@ -2076,7 +2078,8 @@
         testedHtml += '<div class="muted mt-xs" style="font-size:11px">matches checkout</div>';
       }
 
-      const lastTestHtml = renderProjectTestPillHtml(p.id, state.projectTests[p.id]);
+      const lastTestHtml = renderProjectTestPillHtml(p.id, state.projectTests[p.id]) +
+        renderProjectInternalTestPillHtml(p.id, state.projectInternalTests[p.id]);
 
       const canBuild = Boolean(bld.buildable);
       const canSwitch = Boolean(ck && ck.path);
@@ -2097,8 +2100,11 @@
         "<td>" +
         '<div class="row-actions">' +
         '<button type="button" class="btn btn-primary btn-xs js-job-btn" data-proj-check="' + escapeHtml(p.id) + '"' +
-        ' title="Test the current branch/commit (including dirty edits) against BIP-375 vectors"' +
-        (isRunning ? " disabled" : "") + ">Test</button>" +
+        ' title="External test: drive the BIP-375 vectors through this project\'s provider shim, testing the current branch/commit including dirty edits"' +
+        (isRunning ? " disabled" : "") + ">External test</button>" +
+        (p.internal_test ? ('<button type="button" class="btn btn-secondary btn-xs js-job-btn" data-proj-internal-test="' + escapeHtml(p.id) + '"' +
+          ' title="Internal test: run the project\'s own silent payment tests (Coldcard and Jade against a private simulator)"' +
+          (isRunning ? " disabled" : "") + ">Internal test</button>") : "") +
         (canBuild ? ('<button type="button" class="btn btn-secondary btn-xs js-job-btn" data-proj-build="' + escapeHtml(p.id) + '"' + (isRunning ? " disabled" : "") + ">Rebuild</button>") : "") +
         (canSwitch ? ('<button type="button" class="btn btn-ghost btn-xs js-job-btn" data-proj-switch="' + escapeHtml(p.id) + '"' + (isRunning ? " disabled" : "") + ">Switch Rev</button>") : "") +
         "</div>" +
@@ -2115,6 +2121,16 @@
     });
     tbody.querySelectorAll("[data-proj-check]").forEach((btn) => {
       btn.onclick = () => triggerProjectCheck(btn.dataset.projCheck);
+    });
+    tbody.querySelectorAll("[data-proj-internal-test]").forEach((btn) => {
+      btn.onclick = () => triggerProjectInternalTest(btn.dataset.projInternalTest);
+    });
+    tbody.querySelectorAll("[data-proj-view-internal-test]").forEach((btn) => {
+      btn.onclick = () => {
+        const pid = btn.dataset.projViewInternalTest;
+        const done = state.projectInternalTests[pid];
+        if (done) renderProjectInternalTestResult(pid, done);
+      };
     });
     tbody.querySelectorAll("[data-proj-view-test]").forEach((btn) => {
       btn.onclick = () => {
@@ -2156,6 +2172,113 @@
     } catch (err) {
       showToast("Project test failed to start: " + err.message, "error");
     }
+  }
+
+  async function triggerProjectInternalTest(projectId) {
+    try {
+      const { data: job } = await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/internal-test", {
+        allow_dirty: true,
+      });
+      attachJobStream(job, async (done) => {
+        state.projectInternalTests[projectId] = done;
+        renderProjectInternalTestResult(projectId, done);
+        await loadProjects(false);
+      });
+    } catch (err) {
+      showToast("Internal test failed to start: " + err.message, "error");
+    }
+  }
+
+  function renderProjectInternalTestPillHtml(projectId, done) {
+    if (!done) return "";
+    const counts = done.result && done.result.counts;
+    const label = counts
+      ? "internal " + counts.pass + " / " + (counts.pass + counts.fail + counts.error)
+      : "internal exit " + done.exit_code;
+    return (
+      '<div class="mt-xs"><button type="button" class="project-stat-pill project-stat-pill-btn" data-proj-view-internal-test="' +
+      escapeHtml(projectId) + '" title="Click to view internal test results">' +
+      '<span class="badge ' + (done.exit_code === 0 ? "badge-pass" : "badge-fail") + '">' + escapeHtml(label) + "</span>" +
+      "</button></div>"
+    );
+  }
+
+  function renderProjectInternalTestResult(projectId, done) {
+    const box = $("projects-check-result");
+    box.classList.remove("hidden");
+    const res = done.result || null;
+    const displayName = (state.projects[projectId] && state.projects[projectId].name) || projectId;
+    const passed = done.exit_code === 0;
+    const verdictBadge = done.cancelled
+      ? '<span class="badge badge-fail">Cancelled</span>'
+      : passed
+        ? '<span class="badge badge-pass">Passed</span>'
+        : '<span class="badge badge-fail">Failed (exit ' + escapeHtml(done.exit_code) + ")</span>";
+
+    const ck = (res && res.checkout) || {};
+    let revisionHtml = "";
+    if (ck.head_revision) {
+      const uncommitted = ck.uncommitted_files || [];
+      revisionHtml =
+        '<span class="mono muted" style="font-size:11.5px">' +
+        escapeHtml(ck.branch || "detached") + " @ " + escapeHtml(shortRev(ck.head_revision)) +
+        (ck.dirty ? (' <span class="badge badge-dirty" title="' + escapeHtml(uncommitted.join("\n")) + '">dirty (' + uncommitted.length + ")</span>") : "") +
+        "</span>";
+    }
+
+    let bodyHtml = "";
+    const problem = (res && res.error) || (!res && !done.cancelled ? (done.stderr || "").trim() : "");
+    if (problem) {
+      bodyHtml += '<div class="check-warning-banner"><div>' + escapeHtml(problem) + "</div></div>";
+    }
+    const counts = res && res.counts;
+    if (counts) {
+      bodyHtml +=
+        '<div class="check-score-strip"><span class="check-pass-summary mono">' +
+        "passed " + counts.pass + ", failed " + counts.fail + ", errors " + counts.error + ", skipped " + counts.skip +
+        "</span></div>";
+    }
+    const failures = (res && res.failures) || [];
+    if (failures.length) {
+      bodyHtml +=
+        '<div class="check-findings-section">' +
+        '<div class="check-findings-header"><h4>Failures <span class="badge badge-fail">' + failures.length + "</span></h4></div>" +
+        '<div class="table-scroll"><table class="data-table">' +
+        "<thead><tr><th>Test</th><th>Outcome</th><th>Reason</th></tr></thead><tbody>" +
+        failures.map((f) =>
+          '<tr><td class="mono">' + escapeHtml(f.test) + "</td>" +
+          '<td><span class="badge badge-' + escapeHtml(f.outcome) + '">' + escapeHtml(f.outcome) + "</span></td>" +
+          '<td><div class="check-finding-reason mono">' + escapeHtml(f.reason || "(no reason recorded)") + "</div></td></tr>"
+        ).join("") +
+        "</tbody></table></div></div>";
+    }
+
+    const rawText = res ? JSON.stringify(res, null, 2) : (done.stderr || done.stdout || "No output");
+    const isRunning = state.activeJob && state.activeJob.status === "running";
+    box.innerHTML =
+      '<div class="card-header">' +
+      '<div class="card-title-group">' +
+      "<h3>Internal Test: " + escapeHtml(displayName) + "</h3>" +
+      verdictBadge +
+      revisionHtml +
+      "</div>" +
+      '<div class="row-actions">' +
+      '<button type="button" id="internal-retest-btn" class="btn btn-secondary btn-xs js-job-btn"' + (isRunning ? " disabled" : "") + ">Re-run</button>" +
+      '<button type="button" id="internal-toggle-details" class="btn btn-ghost btn-xs">Details</button>' +
+      '<button type="button" id="internal-result-close" class="btn btn-ghost btn-xs">Dismiss</button>' +
+      "</div>" +
+      "</div>" +
+      bodyHtml +
+      '<pre id="internal-raw-json" class="code-block mt-sm hidden">' + escapeHtml(rawText) + "</pre>";
+
+    $("internal-result-close").onclick = () => box.classList.add("hidden");
+    $("internal-retest-btn").onclick = () => triggerProjectInternalTest(projectId);
+    const toggleBtn = $("internal-toggle-details");
+    const rawBox = $("internal-raw-json");
+    toggleBtn.onclick = () => {
+      const hidden = rawBox.classList.toggle("hidden");
+      toggleBtn.textContent = hidden ? "Details" : "Hide Details";
+    };
   }
 
   async function inspectProjectTestFinding(runId, projectId, vectorId) {

@@ -221,6 +221,7 @@ sp-interop projects build <ID ... | --all> [--json] [--progress-json]
 sp-interop projects revisions <ID> [--limit N] [--json]
 sp-interop projects switch <ID> <REV> [--build] [--force] [--json]
 sp-interop projects check <ID | MANIFEST.yaml> [--json]
+sp-interop projects internal-test coldcard [--json] [--progress-json]
 sp-interop projects init [--kit] [--dry-run] [--in-place] [--json]
 ```
 
@@ -262,6 +263,7 @@ sp-interop projects init [--kit] [--dry-run] [--in-place] [--json]
     "stale_reason": null,
     "changed_since_build": []
   },
+  "internal_test": false,
   "hello": {
     "status": "ok",
     "operations": ["hello", "reset", "sp-create", "sp-resolve", "finalize", "extract", "judge", "scan"],
@@ -320,6 +322,12 @@ sp-interop projects init [--kit] [--dry-run] [--in-place] [--json]
   capability verification against declared roles, truthful revision check, and vector smoke
   test.
 - `init`: Fetches and builds baseline kit checkouts (or prints the plan with `--dry-run`).
+- `internal-test`: Runs the project's own test suite; only projects whose status has
+  `"internal_test": true` (Coldcard) have one. Returns `{"action": "internal-test", "ok",
+  "pytest_exit_code", "error", "modules", "counts": {"pass", "fail", "error", "skip"} | null,
+  "failures": [{"test", "outcome", "reason"}], "checkout": {...}}`, the `checkout` block as in
+  `status`. Exit codes follow pytest: `0` pass, `1` test failures, `2` for anything else. It
+  writes no run report.
 
 #### Exit Codes
 

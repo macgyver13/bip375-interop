@@ -279,3 +279,14 @@ def test_jade_worker_tells_a_refusal_from_no_reply(raised: Exception, code: str)
     with pytest.raises(WorkerRequestError) as error:
         worker.process(request)
     assert error.value.code == code
+
+
+def test_jade_worker_start_waits_for_the_device_then_lets_go() -> None:
+    jade = FakeJade()
+    worker = JadeWorker(
+        environ={"BIP375_JADE_ENDPOINT": "tcp:127.0.0.1:30121"},
+        api_factory=lambda **_kwargs: jade,
+    )
+    assert worker.start() == "tcp:127.0.0.1:30121"
+    # Another client (Jade's own pytest) takes the connection next.
+    assert jade.connected and jade.disconnected

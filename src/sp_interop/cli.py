@@ -49,11 +49,13 @@ from .projects import (
     projects_build,
     projects_check,
     projects_init,
+    projects_internal_test,
     projects_revisions,
     projects_status,
     projects_switch,
     render_build_text,
     render_check_text,
+    render_internal_test_text,
     render_init_text,
     render_revisions_text,
     render_status_text,
@@ -186,6 +188,12 @@ def _parser() -> argparse.ArgumentParser:
     p_check.add_argument("--json", action="store_true")
     p_check.add_argument("--progress-json", action="store_true",
                          help="stream vector progress NDJSON events on stderr")
+    p_internal = projects_commands.add_parser(
+        "internal-test", help="run a project's own silent payment tests")
+    p_internal.add_argument("id", metavar="ID", help="project ID: coldcard, embit, jade, krux or seedsigner")
+    p_internal.add_argument("--json", action="store_true")
+    p_internal.add_argument("--progress-json", action="store_true",
+                            help="stream test output lines as NDJSON events on stderr")
     p_init = projects_commands.add_parser("init", help="fetch and build baseline kit checkouts")
     p_init.add_argument("--kit", action="store_true",
                         help="initialize baseline kit checkouts (default behavior)")
@@ -1209,6 +1217,11 @@ def _projects(args: argparse.Namespace) -> int:
             progress=emit,
         )
         print(json.dumps(payload, indent=2) if args.json else render_check_text(payload))
+        return code
+    if sub == "internal-test":
+        emit = _progress if args.progress_json else None
+        payload, code = projects_internal_test(registry, args.id, progress=emit)
+        print(json.dumps(payload, indent=2) if args.json else render_internal_test_text(payload))
         return code
     raise ConfigurationError(f"unknown projects subcommand {sub!r}")
 

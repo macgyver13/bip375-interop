@@ -68,11 +68,12 @@ sp-interop interop export-finding REPORT CASE --format bip-vector
 
 # Projects: what each provider actually runs
 sp-interop projects status
-sp-interop projects check coldcard
+sp-interop projects check coldcard                    # external test: vectors through the provider shim
+sp-interop projects internal-test coldcard            # internal test: Coldcard's own simulator pytest modules
 sp-interop projects switch jade my-branch --build
 ```
 
-Every run writes `artifacts/runs/<run_id>/report.json`. Exit 0 means clean or every
+Every vector and interop run writes `artifacts/runs/<run_id>/report.json`. Exit 0 means clean or every
 finding matches a rule in `findings.yaml`, 1 means an unmatched finding or a failing
 cell, 2 means a configuration problem and nothing ran.
 

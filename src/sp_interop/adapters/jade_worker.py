@@ -123,35 +123,49 @@ class JadeWorker:
             self._runtime_dir.cleanup()
             self._runtime_dir = None
 
+    def start(self) -> str:
+        """Start QEMU and wait until the device answers; return its endpoint for another client."""
+
+        if self._api_factory is None:
+            raise WorkerRequestError("unsupported", self._load_error or "Jade runtime is unavailable")
+        endpoint = self._connect()
+        self._jade.disconnect()
+        self._jade = None
+        return endpoint
+
+    def _connect(self) -> str:
+        endpoint = self._environ.get("BIP375_JADE_ENDPOINT")
+        if not endpoint:
+            endpoint = self._start_qemu()
+        deadline = time.monotonic() + float(self._environ.get("BIP375_JADE_STARTUP_SECONDS", "90"))
+        error: Exception | None = None
+        while time.monotonic() < deadline:
+            jade = self._api_factory(device=endpoint, timeout=10)
+            try:
+                jade.connect()
+                jade.get_version_info()
+                self._jade = jade
+                break
+            except Exception as exc:
+                error = exc
+                try:
+                    jade.disconnect()
+                except Exception:
+                    pass
+                if self._qemu is not None and self._qemu.poll() is not None:
+                    error = RuntimeError(f"QEMU exited with code {self._qemu.returncode}")
+                    break
+                self._sleep(1)
+        if self._jade is None:
+            self.close()
+            raise WorkerRequestError(
+                "jade_unavailable", f"Jade QEMU did not become ready: {error}"
+            )
+        return endpoint
+
     def _open(self, mnemonic: str) -> Any:
         if self._jade is None:
-            endpoint = self._environ.get("BIP375_JADE_ENDPOINT")
-            if not endpoint:
-                endpoint = self._start_qemu()
-            deadline = time.monotonic() + float(self._environ.get("BIP375_JADE_STARTUP_SECONDS", "90"))
-            error: Exception | None = None
-            while time.monotonic() < deadline:
-                jade = self._api_factory(device=endpoint, timeout=10)
-                try:
-                    jade.connect()
-                    jade.get_version_info()
-                    self._jade = jade
-                    break
-                except Exception as exc:
-                    error = exc
-                    try:
-                        jade.disconnect()
-                    except Exception:
-                        pass
-                    if self._qemu is not None and self._qemu.poll() is not None:
-                        error = RuntimeError(f"QEMU exited with code {self._qemu.returncode}")
-                        break
-                    self._sleep(1)
-            if self._jade is None:
-                self.close()
-                raise WorkerRequestError(
-                    "jade_unavailable", f"Jade QEMU did not become ready: {error}"
-                )
+            self._connect()
         if self._mnemonic is None:
             try:
                 self._jade.set_mnemonic(mnemonic, temporary_wallet=True)

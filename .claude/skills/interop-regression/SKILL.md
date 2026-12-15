@@ -35,6 +35,7 @@ sp-interop projects revisions bips            # selectable branches, bookmarks, 
 sp-interop projects build ID
 sp-interop projects switch ID REV [--build]   # refuses a dirty tree unless --force
 sp-interop projects check ID                  # Level 0: manifest, hello, revision, vector smoke
+sp-interop projects internal-test coldcard    # Coldcard's own simulator pytest modules; 0 pass, 1 fail, 2 could not run
 
 # Vectors: the coordinator matrix
 sp-interop vectors run [--vectors FILE|bips@REV] [--provider a,b] [--role judge] \

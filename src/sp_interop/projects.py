@@ -9,6 +9,7 @@ Section 2.3:
 - ``switch``: switch a checkout to a target revision (with dirty guard and optional ``--build``)
 - ``check``: Level 0 provider verification (manifest, hello, truthful revision, vector smoke)
 - ``init``: fetch and build baseline kit checkouts
+- ``internal-test``: run a project's own test suite (Coldcard's simulator pytest modules)
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ import importlib.metadata
 import importlib.util
 import shutil
 import subprocess
+import tempfile
+from collections import deque
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,7 +42,9 @@ from sp_interop.core.stamp import (
 
 from . import vectors as vector_tier
 from .adapters.base import Runner
+from .adapters.coldcard import parse_junit
 from .contract import ProviderClient
+from .internal_tests import INTERNAL_TESTS
 from .manifest import ProviderEntry, ProviderManifest, Registry, missing_roles, rust_target
 from .providers import file_digest, git as git_query
 from .providers.spdk import compiled_revisions as spdk_compiled_revisions
@@ -631,6 +636,7 @@ def project_status(
             "checkout": checkout_info,
             "tested": tested_info,
             "build": build_info,
+            "internal_test": pid in INTERNAL_TESTS,
             "hello": _hello_summary(raw_hello),
             "provenance": provenance,
         }
@@ -649,6 +655,7 @@ def project_status(
         "checkout": checkout_info,
         "tested": tested_info,
         "build": build_info,
+        "internal_test": pid in INTERNAL_TESTS,
         "hello": None,
         "provenance": provenance,
     }
@@ -1385,6 +1392,73 @@ def projects_check(
     return payload, (1 if failed else 0)
 
 
+# internal-test
+
+_PYTEST_ERRORS: Mapping[int, str] = {
+    4: "pytest usage error (exit 4); conftest.py may have failed to import",
+    5: "pytest collected no tests (exit 5)",
+}
+
+
+def projects_internal_test(
+    registry: Registry,
+    raw_id: str,
+    *,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Run a project's own silent payment tests (see internal_tests.py).
+
+    Exit code: pytest's 0 or 1; 2 for anything else.
+    """
+
+    pid, _entry, checkout_name, checkout = _resolve_target(registry, raw_id)
+    internal_test = INTERNAL_TESTS.get(pid)
+    if internal_test is None:
+        raise ConfigurationError(f"project {pid!r} has no internal test")
+    if checkout is None:
+        raise ConfigurationError(f"project {pid!r} has no configured checkout in interop.yaml")
+    if not checkout.path.is_dir():
+        raise ConfigurationError(f"project {pid!r} checkout is missing: {checkout.path}")
+    checkout_info = _checkout_block(checkout_name, checkout)
+
+    if progress is not None:
+        progress({"event": "run_start", "ts": _now(), "workflow": "projects-internal-test"})
+    # Without --progress-json the output is not shown, so its tail explains a run that could not test.
+    tail: deque[str] = deque(maxlen=20)
+
+    def on_line(line: str) -> None:
+        tail.append(line)
+        if progress is not None:
+            progress({"event": "build_log", "ts": _now(), "project": pid, "step": "pytest", "line": line})
+
+    with tempfile.TemporaryDirectory(prefix="sp-interop-internal-test-") as tmp:
+        junit = Path(tmp) / "junit.xml"
+        try:
+            pytest_code = internal_test.run(checkout.path, junit, on_line)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from None
+        results = parse_junit(junit) if junit.is_file() else {"counts": None, "failures": []}
+
+    code = pytest_code if pytest_code in (0, 1) else 2
+    if progress is not None:
+        progress({"event": "run_done", "ts": _now(), "workflow": "projects-internal-test", "exit_code": code})
+    payload = {
+        "schema": PROJECTS_SCHEMA,
+        "action": "internal-test",
+        "project": pid,
+        "ok": code == 0,
+        "pytest_exit_code": pytest_code,
+        "error": None if code != 2 else "\n".join(
+            [_PYTEST_ERRORS.get(pytest_code, f"pytest exited with code {pytest_code}"), *tail]
+        ),
+        "modules": list(internal_test.modules),
+        "counts": results["counts"],
+        "failures": results["failures"],
+        "checkout": checkout_info,
+    }
+    return payload, code
+
+
 # init
 
 
@@ -1551,6 +1625,26 @@ def render_check_text(payload: Mapping[str, Any]) -> str:
             reason = item.get("reason") or item.get("description") or ""
             lines.append(f"  [{item['status']}] {item['id']} ({item.get('task') or item.get('role') or ''}): {reason}")
         lines.append(f"  report: {vec['report']}")
+    return "\n".join(lines)
+
+
+def render_internal_test_text(payload: Mapping[str, Any]) -> str:
+    verdict = "PASS" if payload["ok"] else "FAIL"
+    ck = payload.get("checkout") or {}
+    dirty = f", dirty ({len(ck.get('uncommitted_files') or [])} files)" if ck.get("dirty") else ""
+    lines = [
+        f"{payload['project']} internal test: {verdict}",
+        f"  revision: {_short(ck.get('head_revision'))}{dirty}",
+    ]
+    if payload.get("error"):
+        lines.append(f"  error: {payload['error']}")
+    counts = payload.get("counts")
+    if counts is not None:
+        lines.append(
+            f"  passed {counts['pass']}, failed {counts['fail']}, errors {counts['error']}, skipped {counts['skip']}"
+        )
+    for item in payload.get("failures") or ():
+        lines.append(f"  [{item['outcome']}] {item['test']}: {item['reason']}")
     return "\n".join(lines)
 
 
