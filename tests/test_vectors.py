@@ -15,7 +15,7 @@ from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, PsbtV2
 from sp_interop.core.test_seeds import mnemonic_for
 from sp_interop import cli, vectors
 from sp_interop.contract import Result
-from sp_interop.report import VECTOR_MATRIX_SCHEMA, validate_vector_matrix
+from sp_interop.report import CELL_STATUSES, VECTOR_MATRIX_SCHEMA, validate_vector_matrix
 from sp_interop.roles import Role
 
 REPO = Path(__file__).resolve().parents[1]
@@ -169,12 +169,22 @@ def workflow_data(vector_data):
 def test_task_steps_hold_a_vector_wallet(vector_data):
     steps = vectors.task_steps(vector_data)
     tasks = [vector["task"] for kind in ("valid", "invalid") for vector in vector_data[kind]]
-    assert len(steps) == tasks.count("sign") + tasks.count("fail_sign")
-    assert {step.task for step in steps} <= {"sign", "fail_sign"}
+    assert len(steps) == sum(tasks.count(task) for task in vectors.SIGNER_TASKS)
+    assert {step.task for step in steps} <= set(vectors.SIGNER_TASKS)
+    # A PSBT that does not parse is played by the first wallet.
+    malformed = next(step for step in steps if step.task == "fail_deserialize")
+    assert vectors.sign_wallet(malformed, vector_data["wallets"]) == vector_data["wallets"][0]["mnemonic"]
     # Taproot inputs name their wallet through PSBT_IN_TAP_BIP32_DERIVATION.
     (taproot,) = [step for step in steps
                   if step.vector["description"] == "in progress: two P2TR inputs, neither is signed"]
     assert vectors.step_wallet(taproot, vector_data["wallets"])
+    # A vector that discloses no key is signed by the wallet its input derivations name.
+    (undisclosed,) = [step for step in steps if step.vector["description"] ==
+                      "in progress: one P2TR input / one sp output with no ECDH shares when "
+                      "PSBT_OUT_SCRIPT field is not set"]
+    with pytest.raises(vectors.VectorError):
+        vectors.step_wallet(undisclosed, vector_data["wallets"])
+    assert vectors.sign_wallet(undisclosed, vector_data["wallets"]) == mnemonic_for("vector-zoo")
 
 
 def test_workflow_steps_and_roles(workflow_data):
@@ -222,28 +232,6 @@ def _installed(registry, provider_id):
         pytest.skip(f"{provider_id} not installed: {entry.reason}")
 
 
-def test_judge_tier_over_installed_judges(registry, vector_path, vector_data):
-    _installed(registry, vectors.REFERENCE)
-    report = vectors.run(registry, vector_path, roles=[Role.JUDGE])
-    validate_vector_matrix(report)
-    assert report["schema"] == VECTOR_MATRIX_SCHEMA
-    total = len(vector_data["valid"]) + len(vector_data["invalid"])
-    assert len(report["vectors"]) == total
-    by_project = report["summary"]["by_project"]
-    assert by_project[vectors.REFERENCE] == {"pass": total, "fail": 0, "differs": 0,
-                                             "unsupported": 0, "error": 0}
-    for project_id, counts in by_project.items():
-        assert counts["error"] == 0, project_id
-        assert sum(counts.values()) == total
-    by_id = {row["id"]: row for row in report["vectors"]}
-    assert by_id["valid:0"]["expected"] == "accept"
-    assert by_id["valid:0"]["key"] == f"valid:{vector_data['valid'][0]['description']}"
-    assert by_id["valid:0"]["psbt_sha256"]
-    for row in report["vectors"]:
-        ref_cell = row["cells"][vectors.REFERENCE]
-        assert ref_cell["status"] == "pass"
-
-
 @pytest.fixture(scope="module")
 def library_report(registry, vector_path, workflow_data):
     for provider_id in (vectors.REFERENCE, "btclib", "spdk"):
@@ -263,10 +251,10 @@ def test_btclib_role_tier(library_report):
     validate_vector_matrix(library_report)
     cells = _workflow_cells(library_report, "btclib")
     for step in ("workflow1-step2", "workflow2-step2", "workflow3-step2"):
-        # btclib adds SIGHASH_ALL and a fallback locktime the Updater's PSBT omits:
-        # the first means what an absent sighash type means, the second is outside
-        # the silent payment fields, so neither is a difference.
-        assert cells[step]["status"] == "pass", cells[step]
+        # FIXME: the reference's Updater check wants the previous transaction of every
+        # non-taproot input. The manifest carries it as prev_tx_hex, which btclib ignores.
+        assert cells[step]["status"] == "fail", cells[step]
+        assert "update role check failed" in cells[step]["reason"]
     assert cells["workflow3-step3"]["status"] == "pass"  # contribute
     for step in ("workflow1-step3", "workflow2-step3", "workflow3-step4", "workflow3-step5"):
         # Low-R grinding may change an ECDSA signature: differs, never fail.
@@ -274,22 +262,23 @@ def test_btclib_role_tier(library_report):
     for step in ("workflow1-step4", "workflow2-step4", "workflow3-step6",
                  "workflow1-step5", "workflow2-step5", "workflow3-step7"):
         assert cells[step]["status"] == "pass", cells[step]
-    assert library_report["summary"]["by_project_role"]["btclib"]["finalize"]["pass"] == 3
-    # btclib participates as both judge and sign on sign/fail_sign static vectors.
-    dual_rows = [
-        row for row in library_report["vectors"]
-        if row["section"] in ("valid", "invalid") and row["task"] in ("sign", "fail_sign")
-    ]
-    assert dual_rows
-    for row in dual_rows:
-        assert "btclib:judge" in row["cells"]
-        assert "btclib:sign" in row["cells"]
+    # The three workflow finalize steps and every valid finalize vector.
+    finalize_vectors = sum(row["task"] == "finalize" and row["section"] == "valid" for row in library_report["vectors"])
+    assert library_report["summary"]["by_project_role"]["btclib"]["finalize"]["pass"] == 3 + finalize_vectors
+    # Each valid and invalid vector runs through the role its task names, and no project judges.
+    static_rows = [row for row in library_report["vectors"] if row["section"] in ("valid", "invalid")]
+    assert static_rows
+    for row in static_rows:
+        role = {"finalize": "finalize", "fail_extract": "extract"}.get(row["task"], "sign")
+        assert {cell["role"] for cell in row["cells"].values()} == {role}, row["id"]
+        assert "btclib" in row["cells"] and vectors.REFERENCE not in row["cells"]
 
 
 def test_spdk_role_tier(library_report):
     cells = _workflow_cells(library_report, "spdk")
     for step in ("workflow1-step2", "workflow2-step2", "workflow3-step2"):
-        assert cells[step]["status"] in ("pass", "differs"), cells[step]
+        # FIXME: as for btclib, spdk ignores the manifest's prev_tx_hex.
+        assert cells[step]["status"] == "fail", cells[step]
     for step in ("workflow1-step3", "workflow2-step3", "workflow3-step3",
                  "workflow3-step4", "workflow3-step5"):
         assert cells[step]["status"] == "unsupported", cells[step]
@@ -309,7 +298,8 @@ def test_provider_check_on_a_judge(registry, capsys):
                      str(REPO / "providers/bip375-reference.yaml")])
     out = json.loads(capsys.readouterr().out)
     assert out["provider"] == vectors.REFERENCE and out["missing_roles"] == []
-    assert out["roles"] == {"judge": "holds"}
+    # A judge plays no vector role.
+    assert out["roles"] == {"judge": "untested"}
     assert code == 0
 
     if registry.get("embit").installed:
@@ -318,8 +308,8 @@ def test_provider_check_on_a_judge(registry, capsys):
                                str(REPO / "providers/embit.yaml")])
         embit_out = json.loads(capsys.readouterr().out)
         assert embit_out["provider"] == "embit" and embit_out["missing_roles"] == []
-        assert embit_out["roles"] == {"judge": "fails"}
-        assert embit_code == 1
+        assert embit_out["roles"] == {"judge": "untested"}
+        assert embit_code == 0
 
 
 @pytest.mark.device
@@ -465,18 +455,15 @@ def test_multi_role_cell_keying_and_summary(monkeypatch):
         "supplementary": {"inputs": []},
     }
     row = dispatcher.evaluate_row(vectors._RowSpec("valid:0", "valid:sign valid", "valid", 0, vector))
-    assert set(row["cells"]) == {"dual:judge", "dual:sign", "onlyjudge"}
-    assert row["cells"]["dual:judge"]["status"] == "pass"
-    assert row["cells"]["dual:sign"]["status"] == "pass"
-    assert row["cells"]["onlyjudge"]["status"] == "fail"
+    # Only the signer gets a cell: a vector is run through its task's role, never judged.
+    assert set(row["cells"]) == {"dual"}
+    assert row["cells"]["dual"]["role"] == "sign"
+    assert row["cells"]["dual"]["status"] == "pass"
 
     summary = vectors._build_summary([row], ["dual", "onlyjudge"])
-    assert summary["by_project"]["dual"]["pass"] == 2
-    assert summary["by_project"]["onlyjudge"]["fail"] == 1
-    assert summary["by_project_role"]["dual"]["judge"]["pass"] == 1
-    assert summary["by_project_role"]["dual"]["sign"]["pass"] == 1
-    assert summary["by_project_role"]["onlyjudge"]["judge"]["fail"] == 1
-    assert summary["unmatched_findings"] == 1
+    assert summary["by_project"]["dual"]["pass"] == 1
+    assert summary["by_project_role"]["dual"] == {"sign": {**dict.fromkeys(CELL_STATUSES, 0), "pass": 1}}
+    assert summary["unmatched_findings"] == 0
 
 
 def test_vectors_cli_filtering_shorthand_and_progress_json(registry, vector_path, capsys):
@@ -485,8 +472,8 @@ def test_vectors_cli_filtering_shorthand_and_progress_json(registry, vector_path
         "--config", str(REPO / "interop.yaml"),
         "vectors",
         "--vectors", str(vector_path),
-        "--provider", vectors.REFERENCE,
-        "--role", "judge",
+        "--provider", "btclib",
+        "--role", "finalize",
         "--section", "valid",
         "--task", "finalize",
         "--progress-json",
@@ -577,7 +564,8 @@ def test_collect_votes_and_sign_task_propagate_rule_ids_and_input_psbt(monkeypat
         0,
     )
     cell = dispatcher._eval_sign_task(step, "signer", "valid:0")
-    assert judge_calls == [("judge", {"psbt": signed_b64, "input_psbt": before_b64, "stage": "sign"})]
+    assert judge_calls == [("judge", {"psbt": signed_b64, "input_psbt": before_b64, "stage": "sign",
+                                      "vector": step.vector})]
     assert cell["votes"][0]["rule_ids"] == ["ROLE-S-1", "GEN-SP-2"]
     assert cell["rule_ids"] == ["ROLE-S-1", "GEN-SP-2"]
 
@@ -627,7 +615,7 @@ def test_vectors_compare_provider_scriptable_emits_project_comparison(tmp_path, 
     import yaml
 
     # Create a 2-commit git repo for a scriptable provider:
-    # commit 1 rejects the valid vector (fail), commit 2 accepts it (pass).
+    # commit 1 refuses to finalize the valid vector (fail), commit 2 finalizes it (pass).
     prov_repo = tmp_path / "script-prov"
     prov_repo.mkdir()
     subprocess.run(["git", "init", "-b", "main"], cwd=str(prov_repo), check=True, capture_output=True)
@@ -672,21 +660,29 @@ for line in sys.stdin:
             "status": "ok",
             "output": {
                 "capabilities": {
-                    "operations": ["hello", "judge"],
-                    "roles": ["judge"],
+                    "operations": ["hello", "finalize"],
+                    "roles": ["finalize"],
                     "psbtVersions": [2],
                     "scriptTypes": [],
                     "features": [],
                 }
             },
         }
-    elif op == "judge":
+    elif op == "finalize" and verdict == "accept":
         reply = {
             "protocol": "sp-interop.provider/0.1",
             "id": rid,
             "implementation": impl,
             "status": "ok",
-            "output": {"verdict": verdict, "reason": f"verdict={verdict}"},
+            "output": {"psbt": req["payload"]["psbt"]},
+        }
+    elif op == "finalize":
+        reply = {
+            "protocol": "sp-interop.provider/0.1",
+            "id": rid,
+            "implementation": impl,
+            "status": "rejected",
+            "error": {"class": "rejected", "message": "verdict=reject"},
         }
     else:
         reply = {
@@ -702,7 +698,8 @@ for line in sys.stdin:
     vec_file = tmp_path / "vectors.json"
     vec_file.write_text(json.dumps({
         "version": "1.2.0",
-        "valid": [{"description": "single valid psbt", "task": "finalize", "psbt": base64.b64encode(_psbt()).decode()}],
+        "valid": [{"description": "single valid psbt", "task": "finalize", "psbt": base64.b64encode(_psbt()).decode(),
+                   "expected": {"psbt": base64.b64encode(_psbt()).decode()}}],
         "invalid": [],
     }))
 
@@ -717,7 +714,7 @@ for line in sys.stdin:
             "argv": [sys.executable, str(shim)],
             "env": {"SP_INTEROP_CHECKOUT": "{checkout}"},
         },
-        "roles": ["judge"],
+        "roles": ["finalize"],
     }, sort_keys=False))
     config = repo / "interop.yaml"
     config.write_text(yaml.safe_dump({
@@ -754,3 +751,23 @@ for line in sys.stdin:
     assert head_after == c2
     assert (prov_repo / "verdict.txt").read_text().strip() == "accept"
 
+
+def test_finalize_vector_without_expected_output_is_scored_by_final_inputs():
+    # 1.2.0 finalize vectors carry no expected output.
+    step = vectors.Step("vector-valid-0-finalize", "valid", {"task": "finalize", "psbt": ""},
+                        Role.FINALIZE, 0, 0)
+    fake = SimpleNamespace(_write=lambda *args: None)
+    finalized = base64.b64encode(_psbt(input_extra=[(b"\x08", b"\x01\x40" + b"\x00" * 64)])).decode()
+    cell = vectors.VectorDispatcher._eval_unexpected_finalize(fake, step, "p", "r", {"psbt": finalized})
+    assert cell["status"] == "pass"
+    unfinalized = base64.b64encode(_psbt()).decode()
+    cell = vectors.VectorDispatcher._eval_unexpected_finalize(fake, step, "p", "r", {"psbt": unfinalized})
+    assert cell["status"] == "fail" and "not finalized" in cell["reason"]
+
+
+def test_role_verdicts_count_a_scored_role_the_manifest_does_not_claim():
+    # SeedSigner claims resolve but plays sign vectors through it.
+    entry = SimpleNamespace(manifest=SimpleNamespace(id="seedsigner", roles=(Role.RESOLVE,)))
+    counts = {"pass": 44, "differs": 7, "fail": 4, "error": 0, "unsupported": 2}
+    report = {"summary": {"by_project_role": {"seedsigner": {"sign": counts}}}}
+    assert vectors.role_verdicts(report, entry) == {"resolve": "untested", "sign": "fails"}

@@ -71,9 +71,12 @@ def _minimal_psbt_b64() -> str:
     return base64.b64encode(raw).decode()
 
 
-def _write_fake_judge_provider(path: Path, *, verdict: str = "accept", omit_judge_op: bool = False) -> Path:
-    ops = ["hello"] if omit_judge_op else ["hello", "judge"]
-    roles = [] if omit_judge_op else ["judge"]
+def _write_fake_judge_provider(path: Path, *, verdict: str = "accept", omit_judge_op: bool = False,
+                               role: str = "judge") -> Path:
+    """A provider that judges, or with role="finalize" returns the PSBT it is given."""
+
+    ops = ["hello"] if omit_judge_op else ["hello", role]
+    roles = [] if omit_judge_op else [role]
     script = f"""
 import json, os, subprocess, sys
 from pathlib import Path
@@ -116,6 +119,14 @@ for line in sys.stdin:
             "implementation": impl,
             "status": "ok",
             "output": {{"verdict": {verdict!r}, "reason": "fake"}},
+        }}
+    elif op == "finalize":
+        reply = {{
+            "protocol": "sp-interop.provider/0.1",
+            "id": rid,
+            "implementation": impl,
+            "status": "ok",
+            "output": {{"psbt": req["payload"]["psbt"]}},
         }}
     else:
         reply = {{
@@ -663,14 +674,15 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
     vec_file.parent.mkdir(parents=True)
     vec_file.write_text(json.dumps({
         "version": "1.2.0",
-        "valid": [{"description": "v0", "task": "finalize", "psbt": _minimal_psbt_b64()}],
+        "valid": [{"description": "v0", "task": "finalize", "psbt": _minimal_psbt_b64(),
+                   "expected": {"psbt": _minimal_psbt_b64()}}],
         "invalid": [],
     }))
 
     good_repo = tmp_path / "good"
     _init_git_repo(good_repo, {"app.py": "ok\n"})
-    good_shim = _write_fake_judge_provider(tmp_path / "good_shim.py", verdict="accept")
-    bad_shim = _write_fake_judge_provider(tmp_path / "bad_shim.py", verdict="accept", omit_judge_op=True)
+    good_shim = _write_fake_judge_provider(tmp_path / "good_shim.py", role="finalize")
+    bad_shim = _write_fake_judge_provider(tmp_path / "bad_shim.py", omit_judge_op=True, role="finalize")
     ref_shim = _write_fake_judge_provider(tmp_path / "ref_shim.py", verdict="accept")
 
     repo, config = _make_harness_repo(
@@ -697,7 +709,7 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
                 "kind": "library",
                 "checkout": "good",
                 "launch": {"argv": [sys.executable, str(good_shim)], "env": {"SP_INTEROP_CHECKOUT": "{checkout}"}},
-                "roles": ["judge"],
+                "roles": ["finalize"],
             },
             "bad": {
                 "id": "bad",
@@ -705,7 +717,7 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
                 "kind": "library",
                 "checkout": "bad",
                 "launch": {"argv": [sys.executable, str(bad_shim)], "env": {"SP_INTEROP_CHECKOUT": "{checkout}"}},
-                "roles": ["judge"],
+                "roles": ["finalize"],
             },
             "missing": {
                 "id": "missing",
@@ -713,7 +725,7 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
                 "kind": "library",
                 "checkout": "missing",
                 "launch": {"argv": [sys.executable, str(good_shim)]},
-                "roles": ["judge"],
+                "roles": ["finalize"],
             },
         },
     )
@@ -726,7 +738,7 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
     assert ok_out["action"] == "check"
     assert ok_out["ok"] is True
     assert ok_out["revision_check"]["matches_checkout"] is True
-    assert ok_out["roles"]["judge"] == "holds"
+    assert ok_out["roles"]["finalize"] == "holds"
     assert Path(ok_out["vectors"]["report"]).is_file()
 
     # Pass by manifest path
@@ -738,7 +750,7 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
     assert cli.main(["--config", str(config), "projects", "check", "bad", "--json"]) == 1
     bad_out = json.loads(capsys.readouterr().out)
     assert bad_out["ok"] is False
-    assert bad_out["hello"]["missing_roles"] == ["judge"]
+    assert bad_out["hello"]["missing_roles"] == ["finalize"]
 
     # Uninstalled provider -> exit 2
     assert cli.main(["--config", str(config), "projects", "check", "missing", "--json"]) == 2

@@ -22,7 +22,9 @@ REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / "interop.yaml"
 VECTORS = Path("bip-0375/bip375_test_vectors.json")
 REFERENCE = "bip375-reference"
-INVALID_TASKS = ("fail_sign", "fail_deserialize")
+# A fail_sign vector may pass every PSBT check and fail only when the Signer holding its keys
+# refuses it (BIP-375 1.3.0), so the sign cells score those, not the reference's vote.
+INVALID_TASKS = ("fail_deserialize", "fail_extract")
 # A snapshot a signer hop produces; every vector's psbt is judged as one.
 STAGE = "sign"
 # FIXME: valid vector 0 is validated only for input eligibility by its own `checks`
@@ -98,6 +100,26 @@ def test_reference_rejects_invalid_vectors(config, vectors):
                 continue
             verdict = _verdict(client, vector)["verdict"]
             assert verdict == "reject", f"invalid {index}: {vector['description']}"
+
+
+def test_reference_runs_the_role_checks_of_the_vector(config, vectors):
+    with _provider(config, REFERENCE) as client:
+        if "workflows" not in vectors:
+            pytest.skip("role checks need bips 1.3.0 or later")
+        for vector in vectors["valid"] + vectors["workflows"]:
+            if vector["task"] not in ("update", "sign", "finalize"):
+                continue
+            result = client.call("judge", {"psbt": vector["expected"]["psbt"], "stage": STAGE, "vector": vector})
+            assert result.output["verdict"] == "accept", (vector["description"], result.output)
+            assert ("role checks passed" in result.output["reason"]
+                    or "the vector discloses no key" in result.output["reason"])
+        # The finalize role check refuses an output the Finalizer changed.
+        finalize = next(vector for vector in vectors["valid"] if vector["task"] == "finalize")
+        changed = {**finalize, "expected": {"psbt": next(
+            v for v in vectors["valid"] if v["task"] == "finalize" and v["psbt"] != finalize["psbt"])["psbt"]}}
+        result = client.call("judge", {"psbt": changed["expected"]["psbt"], "stage": "finalize", "vector": changed})
+        assert result.output["verdict"] == "reject"
+        assert "finalize role check failed" in result.output["reason"]
 
 
 @pytest.mark.parametrize("provider_id", ["embit", "caravan"])

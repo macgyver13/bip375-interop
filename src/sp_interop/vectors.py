@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from embit.transaction import Transaction
 
 from sp_interop.core.errors import InteropError
-from sp_interop.core.psbt_maps import PsbtEntry, PsbtMap, parse_psbt
+from sp_interop.core.psbt_maps import PsbtEntry, PsbtFormatError, PsbtMap, parse_psbt
 
 from . import findings as findings_module
 from .commitment import commitment
@@ -34,8 +34,12 @@ from .source import source_of
 
 VECTORS_FILE = Path("bip-0375/bip375_test_vectors.json")
 REFERENCE = "bip375-reference"
+# Checkers of a role's output: the reference decides, psbt-spec explains with rule IDs.
+CHECKERS = (REFERENCE, "psbt-spec")
 WORKFLOW_ROLES = (Role.CREATE, Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN, Role.FINALIZE, Role.EXTRACT)
-VECTOR_ROLES = (Role.JUDGE, *WORKFLOW_ROLES)
+VECTOR_ROLES = WORKFLOW_ROLES
+# Vector tasks a signer plays: the sign tasks, and parsing the PSBT structure.
+SIGNER_TASKS = ("sign", "fail_sign", "deserialize", "fail_deserialize")
 SECTIONS = ("valid", "invalid", "workflow")
 RESULTS = CELL_STATUSES
 DEVICE_TIMEOUT = 300
@@ -195,6 +199,9 @@ def load_vectors(path: Path) -> dict:
     if not isinstance(vectors, dict):
         raise VectorError(f"vectors file {path} must contain a JSON object")
     hoist_task(vectors)
+    if any("task" not in vector for section in ("valid", "invalid") for vector in vectors.get(section, [])):
+        raise VectorError(f"vectors file {path} is version {vectors.get('version', 'unknown')}; "
+                          "sp-interop needs 1.2.0 or later, where every vector has a task")
     return vectors
 
 
@@ -274,8 +281,8 @@ def _share_count(psbt, key_type: int, maps: Iterable[PsbtMap]) -> int:
 
 def manifest_from_psbt(raw: bytes) -> dict:
     """The coordinator manifest (``coordination.build_manifest`` shape) an Updater
-    result describes: every input's outpoint, UTXO, sequence and derivations, and
-    every output's amount and SP info or script."""
+    result describes: every input's outpoint, UTXO, previous transaction when present,
+    sequence and derivations, and every output's amount and SP info or script."""
 
     psbt = parse_psbt(raw)
     if psbt.globals.get(b"\x03") is not None:
@@ -299,6 +306,9 @@ def manifest_from_psbt(raw: bytes) -> dict:
                 for entry in item.entries if entry.key_type == _IN_BIP32
             ],
         }
+        prev_tx = item.get(bytes([_IN_NON_WITNESS_UTXO]))
+        if prev_tx is not None:
+            inp["prev_tx_hex"] = prev_tx.hex()
         sighash = item.get(bytes([_IN_SIGHASH]))
         # Default when the vector sets none: spdk-coordinator requires the field.
         inp["sighash_type"] = int.from_bytes(sighash, "little") if sighash is not None else 1
@@ -325,13 +335,40 @@ def manifest_from_psbt(raw: bytes) -> dict:
 def step_wallet(step: Step, wallets: Sequence[Mapping[str, str]]) -> str:
     """Mnemonic of the vector wallet that owns the inputs a signer step holds keys for."""
 
+    return _owning_wallet(step, wallets, _held_inputs(step))
+
+
+def sign_wallet(step: Step, wallets: Sequence[Mapping[str, str]]) -> str:
+    """Mnemonic a signer holds for a sign task.
+
+    A vector that discloses no key still names its inputs' wallet in their derivations, which is
+    how Coldcard's own vector test picks its seed. A vector whose keys no wallet holds (often its
+    point) gets the first wallet, which also owns the vectors' silent payment keys. So does a
+    vector whose PSBT does not parse.
+    """
+
+    try:
+        held = _held_inputs(step) or range(len(parse_psbt(base64.b64decode(step.vector["psbt"])).inputs))
+        return _owning_wallet(step, wallets, held)
+    except (VectorError, PsbtFormatError):
+        return wallets[0]["mnemonic"]
+
+
+def _held_inputs(step: Step) -> list[int]:
+    """Indexes of the inputs whose private keys the vector discloses."""
+
+    return [held["input_index"] for held in (step.vector.get("supplementary") or {}).get("inputs", [])
+            if held.get("private_key")]
+
+
+def _owning_wallet(step: Step, wallets: Sequence[Mapping[str, str]], indexes: Iterable[int]) -> str:
+    """Mnemonic of the one vector wallet the derivations of these inputs name."""
+
     psbt = parse_psbt(base64.b64decode(step.vector["psbt"]))
     by_fingerprint = {wallet["fingerprint"]: wallet["mnemonic"] for wallet in wallets}
     owners = set()
-    for held in (step.vector.get("supplementary") or {}).get("inputs", []):
-        if not held.get("private_key"):
-            continue
-        item = psbt.inputs[held["input_index"]]
+    for index in indexes:
+        item = psbt.inputs[index]
         owners |= {_fingerprint(entry) for entry in item.entries if entry.key_type in (_IN_BIP32, _IN_TAP_BIP32)}
     mnemonics = {by_fingerprint[fp] for fp in owners if fp in by_fingerprint}
     if len(mnemonics) != 1:
@@ -350,11 +387,11 @@ def _fingerprint(entry) -> str:
 
 
 def task_steps(vectors: Mapping[str, Any]) -> list[Step]:
-    """The ``sign`` and ``fail_sign`` vectors, as signer steps."""
+    """The vectors a signer plays, as signer steps."""
 
     return [Step(f"vector-{kind}-{index}-sign", kind, vector, Role.SIGN, 0, index)
             for kind in ("valid", "invalid") for index, vector in enumerate(vectors.get(kind, []))
-            if vector.get("task") in ("sign", "fail_sign")]
+            if vector.get("task") in SIGNER_TASKS]
 
 
 def step_needs(step: Step) -> tuple[tuple[Role, ...], tuple[str, ...]]:
@@ -556,7 +593,6 @@ class VectorDispatcher:
         projects: Sequence[str],
         *,
         roles: Iterable[Role] | None = None,
-        judge_projects: Sequence[str] | None = None,
         workflow_projects: Sequence[str] | None = None,
         eval_judges: Sequence[str] | None = None,
         wallets: Sequence[Mapping[str, str]] = (),
@@ -566,18 +602,13 @@ class VectorDispatcher:
         self.pool = pool
         self.registry = registry
         self.projects = list(dict.fromkeys(projects))
-        self.judge_projects = set(judge_projects) if judge_projects is not None else set(self.projects)
         self.workflow_projects = set(workflow_projects) if workflow_projects is not None else set(self.projects)
         self.active_roles = set(roles) if roles is not None else set(VECTOR_ROLES)
-        # Judges used to validate provider outputs on sign/workflow steps:
-        # prefer selected judges, always ensuring bip375-reference is included when installed.
+        # Checkers of the provider outputs on role steps.
         if eval_judges is not None:
             self.eval_judges = list(dict.fromkeys(eval_judges))
         else:
-            selected_judges = [p for p in self.projects if p in self.judge_projects and Role.JUDGE in registry.get(p).manifest.roles]
-            if REFERENCE in registry.providers and registry.get(REFERENCE).installed and REFERENCE not in selected_judges:
-                selected_judges = [REFERENCE, *selected_judges]
-            self.eval_judges = selected_judges
+            self.eval_judges = [p for p in CHECKERS if p in registry.providers and registry.get(p).installed]
         self.wallets = list(wallets)
         self.artifacts = artifacts
         self.progress = progress
@@ -599,41 +630,28 @@ class VectorDispatcher:
         return self._evaluate_static_row(row)
 
     def _evaluate_static_row(self, row: _RowSpec) -> dict[str, Any]:
+        """Run the vector through the role its task names, in every project that plays it."""
+
         vector = row.vector
         task = vector.get("task")
-        comparable = "checks" not in vector or row.section == "invalid"
-        if not comparable:
-            expected = "not_comparable"
-        else:
-            expected = "accept" if row.section == "valid" else "reject"
-        stage = "finalize" if task == "finalize" else "sign"
-
-        # Determine applicable (project_id, role) tasks on this vector row.
-        planned: list[tuple[str, Role]] = []
-        for pid in self.projects:
-            entry = self.registry.get(pid)
-            if pid in self.judge_projects and Role.JUDGE in self.active_roles and Role.JUDGE in entry.manifest.roles:
-                planned.append((pid, Role.JUDGE))
-            if (pid in self.workflow_projects
-                    and Role.SIGN in self.active_roles
-                    and task in ("sign", "fail_sign")
-                    and self.wallets
-                    and _sign_operation(entry) is not None):
-                planned.append((pid, Role.SIGN))
-
-        role_counts: dict[str, int] = {}
-        for pid, _ in planned:
-            role_counts[pid] = role_counts.get(pid, 0) + 1
+        expected = "accept" if row.section == "valid" else "reject"
+        role = {"finalize": Role.FINALIZE, "fail_extract": Role.EXTRACT}.get(task, Role.SIGN)
+        step = Step(f"vector-{row.section}-{row.index}-{role.value}", row.section, vector, role, 0, row.index)
 
         cells: dict[str, dict[str, Any]] = {}
-        for pid, role in planned:
-            key = f"{pid}:{role.value}" if role_counts[pid] > 1 else pid
-            if role is Role.JUDGE:
-                cell = self._eval_judge(pid, vector["psbt"], stage, expected)
-            else:
-                step = Step(f"vector-{row.section}-{row.index}-sign", row.section, vector, Role.SIGN, 0, row.index)
+        for pid in self.projects:
+            entry = self.registry.get(pid)
+            if pid not in self.workflow_projects or role not in self.active_roles:
+                continue
+            if role is Role.SIGN and task in SIGNER_TASKS and self.wallets and _sign_operation(entry) is not None:
                 cell = self._eval_sign_task(step, pid, row.id)
-            cells[key] = cell
+            elif role is Role.FINALIZE and role in entry.manifest.roles:
+                cell = self._eval_workflow_step(step, pid, row.id)
+            elif role is Role.EXTRACT and role in entry.manifest.roles:
+                cell = self._eval_fail_extract(step, pid)
+            else:
+                continue
+            cells[pid] = cell
             self._emit_cell(row.id, pid, cell)
 
         return {
@@ -705,26 +723,6 @@ class VectorDispatcher:
             "cells": cells,
         }
 
-    def _eval_judge(self, provider_id: str, psbt_b64: str, stage: str, expected: str) -> dict[str, Any]:
-        client = self.pool.get(provider_id)
-        result = client if isinstance(client, Result) else client.call("judge", {"psbt": psbt_b64, "stage": stage})
-        if not result.ok:
-            if result.status == "unsupported":
-                return _cell("unsupported", "judge", "judge", _error_text(result))
-            return _cell("error", "judge", "judge", _error_text(result))
-        output = result.output or {}
-        verdict = output.get("verdict")
-        reason = output.get("reason")
-        if verdict == "error":
-            return _cell("error", "judge", "judge", reason)
-        if verdict not in ("accept", "reject"):
-            return _cell("unsupported", "judge", "judge", reason)
-        rule_ids = output.get("rule_ids") or ()
-        if expected == "not_comparable":
-            return _cell("differs", "judge", "judge", reason, rule_ids=rule_ids)
-        status = "pass" if verdict == expected else "fail"
-        return _cell(status, "judge", "judge", reason, rule_ids=rule_ids)
-
     def _eval_sign_task(self, step: Step, provider_id: str, row_id: str) -> dict[str, Any]:
         entry = self.registry.get(provider_id)
         operation = _sign_operation(entry) or operation_for(Role.SIGN)
@@ -733,25 +731,30 @@ class VectorDispatcher:
             status = "unsupported" if client.status == "unsupported" else "error"
             return _cell(status, "sign", operation, _error_text(client))
         timeout = _timeout(self.registry, provider_id)
-        try:
-            mnemonic = step_wallet(step, self.wallets)
-        except VectorError:
-            # The vector names no key a wallet holds (often its point): hold the first wallet,
-            # which also owns the vectors' silent payment keys.
-            mnemonic = self.wallets[0]["mnemonic"]
-        reset = client.call("reset", {"mnemonic": mnemonic, "network": "regtest"}, timeout=timeout)
+        reset = client.call("reset", {"mnemonic": sign_wallet(step, self.wallets), "network": "regtest"},
+                            timeout=timeout)
         if not reset.ok:
             return _cell("error", "sign", operation, "reset " + _error_text(reset))
         raw = base64.b64decode(step.vector["psbt"])
-        result = client.call(operation, {"psbt": step.vector["psbt"], "commitment": commitment(raw)},
+        try:
+            committed = commitment(raw)
+        except PsbtFormatError as exc:
+            # TODO: the provider shims check the commitment with the harness's own parser, which
+            # refuses this PSBT before the project sees it. Its parser stays untested until a
+            # structure vector can reach the project without a commitment.
+            return _cell("unsupported", "sign", operation, f"the harness cannot parse this PSBT: {exc}")
+        result = client.call(operation, {"psbt": step.vector["psbt"], "commitment": committed},
                              timeout=timeout)
-        must_sign = step.task == "sign"
+        must_refuse = step.task.startswith("fail_")
         if result.status == "unsupported":
             return _cell("unsupported", "sign", operation, _error_text(result))
         if result.status == "rejected":
-            if must_sign:
-                return _cell("differs", "sign", operation, "refused a valid vector: " + _error_text(result))
-            return _cell("pass", "sign", operation, "refused: " + _error_text(result))
+            if must_refuse:
+                return _cell("pass", "sign", operation, "refused: " + _error_text(result))
+            if step.task == "deserialize":
+                return _cell("differs", "sign", operation,
+                             "refused, so whether it parsed is unknown: " + _error_text(result))
+            return _cell("differs", "sign", operation, "refused a valid vector: " + _error_text(result))
         if not result.ok:
             return _cell("error", "sign", operation, _error_text(result))
         output = dict(result.output or {})
@@ -762,11 +765,14 @@ class VectorDispatcher:
         votes = collect_votes(
             self.pool,
             self.eval_judges,
-            {"psbt": output["psbt"], "input_psbt": step.vector["psbt"], "stage": "sign"},
+            {"psbt": output["psbt"], "input_psbt": step.vector["psbt"], "stage": "sign", "vector": step.vector},
         )
         rule_ids = _vote_rule_ids(votes)
         artifact = self._write(row_id, "sign", provider_id, output["psbt"], "psbt")
-        if not must_sign:
+        if step.task == "fail_deserialize":
+            return _cell("fail", "sign", operation, "parsed a PSBT it must reject",
+                         artifact=artifact, votes=votes, rule_ids=rule_ids)
+        if must_refuse:
             if signed:
                 return _cell("fail", "sign", operation, "signed a vector it must refuse",
                              artifact=artifact, votes=votes, rule_ids=rule_ids)
@@ -791,7 +797,7 @@ class VectorDispatcher:
             status = "unsupported" if client.status == "unsupported" else "error"
             return _cell(status, role.value, op, _error_text(client))
         timeout = _timeout(self.registry, provider_id)
-        expected = step.vector["expected"]
+        expected = step.vector.get("expected") or {}
         try:
             if role is Role.CREATE:
                 payload = {"manifest": manifest_from_psbt(base64.b64decode(expected["psbt"]))}
@@ -825,6 +831,19 @@ class VectorDispatcher:
             return self._eval_extracted(step, provider_id, row_id, output)
         return self._eval_psbt_output(step, provider_id, row_id, output)
 
+    def _eval_fail_extract(self, step: Step, provider_id: str) -> dict[str, Any]:
+        op = operation_for(Role.EXTRACT)
+        client = self.pool.get(provider_id)
+        result = client if isinstance(client, Result) else client.call(
+            op, {"psbt": step.vector["psbt"]}, timeout=_timeout(self.registry, provider_id))
+        if result.status == "unsupported":
+            return _cell("unsupported", "extract", op, _error_text(result))
+        if result.status == "rejected":
+            return _cell("pass", "extract", op, "refused: " + _error_text(result))
+        if not result.ok:
+            return _cell("error", "extract", op, _error_text(result))
+        return _cell("fail", "extract", op, "extracted a transaction from a PSBT it must refuse")
+
     def _eval_extracted(self, step: Step, provider_id: str, row_id: str, output: dict) -> dict[str, Any]:
         op = operation_for(Role.EXTRACT)
         tx, want = output.get("tx", ""), step.vector["expected"]["tx"]
@@ -843,6 +862,8 @@ class VectorDispatcher:
         role = step.role
         assert role is not None
         op = operation_for(role)
+        if "expected" not in step.vector:
+            return self._eval_unexpected_finalize(step, provider_id, row_id, output)
         try:
             differences = [str(d) for d in compare(
                 base64.b64decode(step.vector["expected"]["psbt"]), base64.b64decode(output["psbt"]))]
@@ -851,6 +872,7 @@ class VectorDispatcher:
         judge_payload: dict[str, Any] = {"psbt": output["psbt"], "stage": role.value}
         if role in (Role.CONTRIBUTE, Role.RESOLVE, Role.SIGN, Role.FINALIZE) and "psbt" in step.vector:
             judge_payload["input_psbt"] = step.vector["psbt"]
+        judge_payload["vector"] = step.vector
         votes = collect_votes(self.pool, self.eval_judges, judge_payload)
         rule_ids = _vote_rule_ids(votes)
         artifact = self._write(row_id, role.value, provider_id, output["psbt"], "psbt")
@@ -868,6 +890,25 @@ class VectorDispatcher:
         return _cell("fail", role.value, op,
                      f"{len(differences)} field difference(s) and no reference verdict",
                      differences=differences, artifact=artifact, votes=votes, rule_ids=rule_ids)
+
+    def _eval_unexpected_finalize(self, step: Step, provider_id: str, row_id: str, output: dict) -> dict[str, Any]:
+        """Score a finalize vector with no expected output (1.2.0) by whether every input is final.
+
+        The 1.2.0 reference checks a PSBT before finalization, so its verdict on the finalized
+        output means nothing: it fails once the Finalizer drops the BIP32 derivations.
+        """
+        op = operation_for(Role.FINALIZE)
+        try:
+            inputs = parse_psbt(base64.b64decode(output["psbt"])).inputs
+        except Exception as exc:  # noqa: BLE001 - an unparseable result is a failure
+            return _cell("fail", "finalize", op, f"output does not parse: {exc}")
+        artifact = self._write(row_id, "finalize", provider_id, output["psbt"], "psbt")
+        open_inputs = [i for i, item in enumerate(inputs)
+                       if not (item.get(bytes([_IN_FINAL_SCRIPTSIG])) or item.get(bytes([_IN_FINAL_WITNESS])))]
+        if open_inputs:
+            return _cell("fail", "finalize", op, f"input(s) {open_inputs} not finalized", artifact=artifact)
+        return _cell("pass", "finalize", op, "finalized every input; the vector has no expected output",
+                     artifact=artifact)
 
     def _write(self, row_id: str, role: str, provider_id: str, value: str, suffix: str) -> str | None:
         if self.artifacts is None:
@@ -936,12 +977,6 @@ def _match_cell_rule(
     candidates: list[Finding] = []
     if cell["status"] == "error":
         candidates.append(Finding("provider-error", project_id, role, 1, reason, row["id"]))
-    elif role == "judge":
-        verb = "rejects" if row.get("expected") == "accept" else "accepts"
-        formatted = f"{row['id']}: {project_id} {verb} ({reason})"
-        candidates.append(Finding("judge-split", project_id, "judge", 1, formatted, row["id"]))
-        if row.get("task") == "finalize":
-            candidates.append(Finding("judge-split", project_id, "finalize", 1, formatted, row["id"]))
     else:
         candidates.append(Finding("provider-error", project_id, role, 1, reason, row["id"]))
         candidates.append(Finding("invariant-violation", project_id, role, 1, reason, row["id"]))
@@ -1023,17 +1058,20 @@ def _project_metadata(
 
 
 def role_verdicts(report: Mapping[str, Any], entry: ProviderEntry) -> dict[str, str]:
-    """For each role the manifest claims: ``holds``, ``fails`` or ``untested``."""
+    """``holds``, ``fails`` or ``untested`` for each role the manifest claims or the report scored.
+
+    A role can be scored without being claimed: SeedSigner plays sign vectors through resolve.
+    """
 
     verdicts: dict[str, str] = {}
     provider = entry.manifest.id
     by_role = report.get("summary", {}).get("by_project_role", {}).get(provider, {})
-    for role in entry.manifest.roles:
-        counts = by_role.get(role.value)
+    for role in dict.fromkeys([*(r.value for r in entry.manifest.roles), *by_role]):
+        counts = by_role.get(role)
         if counts is None or not (counts["pass"] + counts["differs"] + counts["fail"] + counts["error"]):
-            verdicts[role.value] = "untested"
+            verdicts[role] = "untested"
         else:
-            verdicts[role.value] = "fails" if (counts["fail"] or counts["error"]) else "holds"
+            verdicts[role] = "fails" if (counts["fail"] or counts["error"]) else "holds"
     return verdicts
 
 
@@ -1161,7 +1199,6 @@ def run(
             registry,
             selected,
             roles=active_roles,
-            judge_projects=judge_projects,
             workflow_projects=workflow_projects,
             eval_judges=eval_judges,
             wallets=vectors.get("wallets", ()),

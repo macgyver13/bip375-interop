@@ -3,7 +3,7 @@
 (function () {
   "use strict";
 
-  const VECTOR_ROLES = new Set(["judge", "create", "contribute", "resolve", "sign", "finalize", "extract"]);
+  const VECTOR_ROLES = new Set(["create", "contribute", "resolve", "sign", "finalize", "extract"]);
   const SIGNER_ROLES = new Set(["contribute", "resolve", "sign"]);
 
   const state = {
@@ -742,7 +742,6 @@
       const p = state.projects[cb.value];
       const roles = (p && p.roles) || [];
       if (preset === "all") cb.checked = true;
-      else if (preset === "judges") cb.checked = roles.includes("judge");
       else if (preset === "signers") cb.checked = roles.some((r) => SIGNER_ROLES.has(r));
     });
   }
@@ -2084,6 +2083,8 @@
       const canBuild = Boolean(bld.buildable);
       const canSwitch = Boolean(ck && ck.path);
       const isRunning = state.activeJob && state.activeJob.status === "running";
+      // A judge-only project plays no role the vectors score, so it has nothing to test.
+      const canTest = (p.roles || []).some((r) => r !== "judge");
 
       return (
         "<tr>" +
@@ -2099,9 +2100,9 @@
         "<td>" + lastTestHtml + "</td>" +
         "<td>" +
         '<div class="row-actions">' +
-        '<button type="button" class="btn btn-primary btn-xs js-job-btn" data-proj-check="' + escapeHtml(p.id) + '"' +
+        (canTest ? ('<button type="button" class="btn btn-primary btn-xs js-job-btn" data-proj-check="' + escapeHtml(p.id) + '"' +
         ' title="External test: drive the BIP-375 vectors through this project\'s provider shim, testing the current branch/commit including dirty edits"' +
-        (isRunning ? " disabled" : "") + ">External test</button>" +
+        (isRunning ? " disabled" : "") + ">External test</button>") : "") +
         (p.internal_test ? ('<button type="button" class="btn btn-secondary btn-xs js-job-btn" data-proj-internal-test="' + escapeHtml(p.id) + '"' +
           ' title="Internal test: run the project\'s own silent payment tests (Coldcard and Jade against a private simulator)"' +
           (isRunning ? " disabled" : "") + ">Internal test</button>") : "") +
