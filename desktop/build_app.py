@@ -245,7 +245,7 @@ def build_app(
     icns_path = resources_dir / "AppIcon.icns"
     has_icon = _generate_icns(icns_path)
 
-    bundle_version = "0.2.0"
+    bundle_version = "0.2.1"
     init_py = repo_root / "src" / "sp_interop" / "__init__.py"
     if init_py.is_file():
         for line in init_py.read_text(encoding="utf-8").splitlines():

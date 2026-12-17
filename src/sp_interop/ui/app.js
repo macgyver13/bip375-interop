@@ -374,7 +374,7 @@
   async function loadHealth() {
     try {
       const data = await apiGet("/api/health");
-      $("app-version").textContent = "v" + (data.version || "0.2.0");
+      $("app-version").textContent = "v" + (data.version || "0.2.1");
     } catch (_err) {
       // Ignore
     }

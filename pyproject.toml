@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bip375-interop"
-version = "0.2.0"
+version = "0.2.1"
 description = "Reproducible BIP-375 and collaborative Silent Payments interoperability harness"
 requires-python = ">=3.11"
 dependencies = ["PyYAML>=6.0"]
