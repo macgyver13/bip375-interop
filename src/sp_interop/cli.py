@@ -48,8 +48,10 @@ from .prevouts import backend_for
 from .projects import (
     projects_build,
     projects_check,
+    projects_check_all,
     projects_init,
     projects_internal_test,
+    projects_internal_test_all,
     projects_revisions,
     projects_status,
     projects_switch,
@@ -183,14 +185,18 @@ def _parser() -> argparse.ArgumentParser:
                           help="stream build_log NDJSON events on stderr when --build is set")
     p_check = projects_commands.add_parser(
         "check", help="Level 0 provider verification (manifest, hello, revision, vector smoke)")
-    p_check.add_argument("target", metavar="ID_OR_MANIFEST",
+    p_check.add_argument("target", metavar="ID_OR_MANIFEST", nargs="?",
                          help="provider ID or path to a provider manifest YAML")
+    p_check.add_argument("--all", action="store_true",
+                         help="check every installed project that plays a scored role, in one vector run")
     p_check.add_argument("--json", action="store_true")
     p_check.add_argument("--progress-json", action="store_true",
                          help="stream vector progress NDJSON events on stderr")
     p_internal = projects_commands.add_parser(
         "internal-test", help="run a project's own silent payment tests")
-    p_internal.add_argument("id", metavar="ID", help="project ID: coldcard, embit, jade, krux or seedsigner")
+    p_internal.add_argument("id", metavar="ID", nargs="?",
+                            help="project ID: coldcard, embit, jade, krux or seedsigner")
+    p_internal.add_argument("--all", action="store_true", help="run every project's internal test in turn")
     p_internal.add_argument("--json", action="store_true")
     p_internal.add_argument("--progress-json", action="store_true",
                             help="stream test output lines as NDJSON events on stderr")
@@ -1209,6 +1215,14 @@ def _projects(args: argparse.Namespace) -> int:
         return code
     if sub == "check":
         emit = _progress if args.progress_json else None
+        if args.all == bool(args.target):
+            raise ConfigurationError("give one project to check, or --all")
+        if args.all:
+            payload, code = projects_check_all(
+                registry, rules=_rules(), artifacts_dir=registry.config.artifact_root / "runs", progress=emit)
+            print(json.dumps(payload, indent=2) if args.json else "\n\n".join(
+                render_check_text(item["result"]) for item in payload["projects"].values()))
+            return code
         payload, code = projects_check(
             registry,
             args.target,
@@ -1220,6 +1234,13 @@ def _projects(args: argparse.Namespace) -> int:
         return code
     if sub == "internal-test":
         emit = _progress if args.progress_json else None
+        if args.all == bool(args.id):
+            raise ConfigurationError("give one project to test, or --all")
+        if args.all:
+            payload, code = projects_internal_test_all(registry, progress=emit)
+            print(json.dumps(payload, indent=2) if args.json else "\n\n".join(
+                render_internal_test_text(item["result"]) for item in payload["projects"].values()))
+            return code
         payload, code = projects_internal_test(registry, args.id, progress=emit)
         print(json.dumps(payload, indent=2) if args.json else render_internal_test_text(payload))
         return code

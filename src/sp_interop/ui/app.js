@@ -176,6 +176,8 @@
       "gate-run-btn",
       "interop-run-case-btn",
       "interop-run-custom-btn",
+      "projects-external-all-btn",
+      "projects-internal-all-btn",
     ];
     ids.forEach((id) => {
       const el = $(id);
@@ -767,9 +769,7 @@
     if (!allSelected && selectedProviders.length > 0) {
       payload.providers = selectedProviders;
     }
-    if (state.vecPreset === "judges") {
-      payload.roles = ["judge"];
-    } else if (state.vecPreset === "signers") {
+    if (state.vecPreset === "signers") {
       payload.roles = ["contribute", "resolve", "sign"];
     }
 
@@ -2175,6 +2175,27 @@
     }
   }
 
+  // Runs one --all job and files each project's result where its row's own test button would.
+  async function triggerProjectsAll(kind, label, record) {
+    try {
+      const { data: job } = await apiPost("/api/projects/" + kind + "-all", { allow_dirty: true });
+      attachJobStream(job, async (done) => {
+        const projects = (done.result && done.result.projects) || {};
+        const ids = Object.keys(projects);
+        ids.forEach((pid) => record(pid, projects[pid], done));
+        const failed = ids.filter((pid) => projects[pid].code !== 0);
+        if (done.cancelled) showToast(label + " cancelled", "error");
+        else if (!ids.length) showToast(label + " produced no results (exit " + done.exit_code + ")", "error");
+        else showToast(label + ": " + (ids.length - failed.length) + " of " + ids.length + " passed" +
+          (failed.length ? "; failed: " + failed.join(", ") : ""), failed.length ? "error" : "success");
+        await loadProjects(false);
+        if (kind === "check") await loadRuns(false);
+      });
+    } catch (err) {
+      showToast(label + " failed to start: " + err.message, "error");
+    }
+  }
+
   async function triggerProjectInternalTest(projectId) {
     try {
       const { data: job } = await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/internal-test", {
@@ -2736,18 +2757,12 @@
 
     // Projects controls
     $("projects-refresh-btn").onclick = () => loadProjects(false);
-    $("projects-hello-btn").onclick = async () => {
-      const btn = $("projects-hello-btn");
-      btn.disabled = true;
-      btn.textContent = "Verifying...";
-      try {
-        await loadProjects(true);
-        showToast("Verified all installed providers via hello", "success");
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Verify All (--hello)";
-      }
-    };
+    $("projects-external-all-btn").onclick = () => triggerProjectsAll("check", "External test all", (pid, item, done) => {
+      state.projectTests[pid] = { done: { result: item.result, exit_code: item.code }, runId: done.report_run_id };
+    });
+    $("projects-internal-all-btn").onclick = () => triggerProjectsAll("internal-test", "Internal test all", (pid, item) => {
+      state.projectInternalTests[pid] = { result: item.result, exit_code: item.code };
+    });
     $("projects-remote-btn").onclick = async () => {
       const btn = $("projects-remote-btn");
       btn.disabled = true;

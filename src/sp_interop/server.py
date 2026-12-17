@@ -993,6 +993,14 @@ class InteropRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, parsed if parsed is not None else {"ok": True})
             return
 
+        if path in ("/api/projects/check-all", "/api/projects/internal-test-all"):
+            kind = "check" if path.endswith("check-all") else "internal-test"
+            allow_dirty = True if "allow_dirty" not in body else bool(body.get("allow_dirty"))
+            job = self._start_cli_job(kind + "-all", ["projects", kind, "--all", "--json", "--progress-json"],
+                                      allow_dirty=allow_dirty)
+            self._send_json(HTTPStatus.ACCEPTED, job.summary_dict())
+            return
+
         m_check = re.fullmatch(r"/api/projects/([^/]+)/check", path)
         if m_check:
             project_id = _validate_project_id(m_check.group(1))

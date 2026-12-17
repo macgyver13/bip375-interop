@@ -757,6 +757,17 @@ def test_projects_check_pass_fail_and_uninstalled(tmp_path, monkeypatch, capsys)
     miss_out = json.loads(capsys.readouterr().out)
     assert miss_out["installed"] is False
 
+    # --all: one shared vector run for the installed projects that play a scored role.
+    assert cli.main(["--config", str(config), "projects", "check", "--all", "--json"]) == 1
+    all_out = json.loads(capsys.readouterr().out)
+    assert all_out["action"] == "check-all"
+    assert sorted(all_out["projects"]) == ["bad", "good"]
+    assert all_out["projects"]["good"]["code"] == 0 and all_out["projects"]["bad"]["code"] == 1
+    assert all_out["projects"]["good"]["result"]["vectors"]["run_id"] == all_out["run_id"]
+    assert all_out["projects"]["good"]["result"]["roles"]["finalize"] == "holds"
+    assert cli.main(["--config", str(config), "projects", "check"]) == 2
+    assert "or --all" in capsys.readouterr().err
+
 
 # internal-test
 
@@ -1175,3 +1186,32 @@ def test_track_config_rejects_malformed_specs(tmp_path, track):
     config.write_text(yaml.safe_dump({"checkouts": {"proj": {"path": str(tmp_path), "track": track}}}))
     with pytest.raises(ConfigurationError, match="track"):
         load_config(config)
+
+
+def test_projects_internal_test_all_reports_each_project(tmp_path, monkeypatch, capsys):
+    from sp_interop import internal_tests, projects
+    from sp_interop.core.errors import ConfigurationError
+
+    checkouts = {}
+    for pid in ("passes", "fails", "unbuilt"):
+        _init_git_repo(tmp_path / pid, {"a.py": ""})
+        checkouts[pid] = {"path": str(tmp_path / pid)}
+    repo, config = _make_harness_repo(
+        tmp_path, checkouts=checkouts,
+        providers={pid: {**_COLDCARD_MANIFEST, "id": pid, "checkout": pid} for pid in checkouts},
+    )
+    monkeypatch.setattr(cli, "REPO_ROOT", repo)
+
+    def unbuilt(_checkout, _junit, _on_line):
+        raise ConfigurationError("missing build")
+
+    monkeypatch.setattr(projects, "INTERNAL_TESTS", {
+        "passes": internal_tests.InternalTest(("t.py",), lambda _c, _j, _l: 0),
+        "fails": internal_tests.InternalTest(("t.py",), lambda _c, _j, _l: 1),
+        "unbuilt": internal_tests.InternalTest(("t.py",), unbuilt),
+    })
+    assert cli.main(["--config", str(config), "projects", "internal-test", "--all", "--json"]) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "internal-test-all"
+    assert {pid: item["code"] for pid, item in out["projects"].items()} == {"passes": 0, "fails": 1, "unbuilt": 2}
+    assert out["projects"]["unbuilt"]["result"]["error"] == "missing build"

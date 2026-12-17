@@ -1317,25 +1317,7 @@ def projects_check(
     raw_hello = probe_hello(registry, entry)
     status_entry = project_status(registry, manifest.id, run_hello=False, hello_result=raw_hello)
     if raw_hello["status"] != "ok":
-        return {
-            "schema": PROJECTS_SCHEMA,
-            "action": "check",
-            "project": manifest.id,
-            "installed": True,
-            "missing_reason": None,
-            "hello": _hello_summary(raw_hello),
-            "revision_check": {
-                "matches_checkout": status_entry["tested"]["revision_matches_checkout"],
-                "runs_revision": status_entry["tested"]["runs_revision"],
-                "checkout_revision": (status_entry["checkout"] or {}).get("head_revision"),
-                "mismatch_reason": status_entry["tested"]["mismatch_reason"],
-            },
-            "roles": {},
-            "judges": [],
-            "vectors": None,
-            "status": status_entry,
-            "ok": False,
-        }, 2
+        return _hello_failed_check(manifest, raw_hello, status_entry), 2
 
     kit = [e.manifest.id for e in registry.installed() if e.manifest.kit]
     judges = vector_tier.judges_of(registry, [*kit, manifest.id])
@@ -1351,24 +1333,107 @@ def projects_check(
         progress=progress,
     )
     json_path = write_vector_matrix(out_dir / report["run_id"], report)
-    roles = vector_tier.role_verdicts(report, entry)
-    for role in raw_hello["missing_roles"]:
-        roles[role] = "missing from hello"
+    return _check_payload(entry, raw_hello, status_entry, judges, report, json_path)
 
+
+def projects_check_all(
+    registry: Registry,
+    *,
+    rules: Sequence = (),
+    artifacts_dir: Path | None = None,
+    progress: Progress | None = None,
+) -> tuple[dict[str, Any], int]:
+    """External test of every installed project that plays a scored role, in one shared vector run."""
+
+    scored = set(vector_tier.WORKFLOW_ROLES)
+    results: dict[str, dict[str, Any]] = {}
+    tested: list[tuple[ProviderEntry, dict[str, Any], dict[str, Any]]] = []
+    for entry in registry.installed():
+        manifest = entry.manifest
+        if not set(manifest.roles) & scored:
+            continue
+        raw_hello = probe_hello(registry, entry)
+        status_entry = project_status(registry, manifest.id, run_hello=False, hello_result=raw_hello)
+        if raw_hello["status"] != "ok":
+            results[manifest.id] = {"code": 2, "result": _hello_failed_check(manifest, raw_hello, status_entry)}
+        else:
+            tested.append((entry, raw_hello, status_entry))
+
+    run_id = None
+    if tested:
+        pids = [entry.manifest.id for entry, _, _ in tested]
+        kit = [e.manifest.id for e in registry.installed() if e.manifest.kit]
+        judges = vector_tier.judges_of(registry, [*kit, *pids])
+        out_dir = artifacts_dir or (registry.config.artifact_root / "runs")
+        report = vector_tier.run(
+            registry,
+            vector_tier.default_path(registry),
+            subjects=pids,
+            judges=judges,
+            rules=rules,
+            artifacts_dir=out_dir,
+            progress=progress,
+        )
+        run_id = report["run_id"]
+        json_path = write_vector_matrix(out_dir / run_id, report)
+        for entry, raw_hello, status_entry in tested:
+            payload, code = _check_payload(entry, raw_hello, status_entry, judges, report, json_path)
+            results[entry.manifest.id] = {"code": code, "result": payload}
+
+    code = max((r["code"] for r in results.values()), default=0)
+    return {"schema": PROJECTS_SCHEMA, "action": "check-all", "run_id": run_id,
+            "projects": results, "ok": code == 0}, code
+
+
+def _revision_check(status_entry: Mapping[str, Any]) -> dict[str, Any]:
     tested = status_entry["tested"]
-    revision_check = {
+    return {
         "matches_checkout": tested["revision_matches_checkout"],
         "runs_revision": tested["runs_revision"],
         "checkout_revision": (status_entry["checkout"] or {}).get("head_revision"),
         "mismatch_reason": tested["mismatch_reason"],
     }
 
+
+def _hello_failed_check(
+    manifest: ProviderManifest, raw_hello: dict[str, Any], status_entry: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "schema": PROJECTS_SCHEMA,
+        "action": "check",
+        "project": manifest.id,
+        "installed": True,
+        "missing_reason": None,
+        "hello": _hello_summary(raw_hello),
+        "revision_check": _revision_check(status_entry),
+        "roles": {},
+        "judges": [],
+        "vectors": None,
+        "status": status_entry,
+        "ok": False,
+    }
+
+
+def _check_payload(
+    entry: ProviderEntry,
+    raw_hello: dict[str, Any],
+    status_entry: dict[str, Any],
+    judges: list[str],
+    report: Mapping[str, Any],
+    json_path: Path,
+) -> tuple[dict[str, Any], int]:
+    """One project's check result, from a vector run it took part in."""
+
+    manifest = entry.manifest
+    roles = vector_tier.role_verdicts(report, entry)
+    for role in raw_hello["missing_roles"]:
+        roles[role] = "missing from hello"
+    revision_check = _revision_check(status_entry)
     failed = (
         bool(raw_hello["missing_roles"])
         or any(verdict == "fails" for verdict in roles.values())
-        or tested["revision_matches_checkout"] is False
+        or revision_check["matches_checkout"] is False
     )
-    findings = _extract_check_findings(report, manifest.id)
     payload = {
         "schema": PROJECTS_SCHEMA,
         "action": "check",
@@ -1384,7 +1449,7 @@ def projects_check(
             "report": str(json_path),
             "summary": report["summary"],
             "exit_code": report["exit_code"],
-            "findings": findings,
+            "findings": _extract_check_findings(report, manifest.id),
         },
         "status": status_entry,
         "ok": not failed,
@@ -1457,6 +1522,28 @@ def projects_internal_test(
         "checkout": checkout_info,
     }
     return payload, code
+
+
+def projects_internal_test_all(
+    registry: Registry,
+    *,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Every project's internal test in turn; one that cannot start is reported, not raised."""
+
+    results: dict[str, dict[str, Any]] = {}
+    for pid, internal_test in INTERNAL_TESTS.items():
+        try:
+            payload, code = projects_internal_test(registry, pid, progress=progress)
+        except InteropError as exc:
+            payload, code = {
+                "schema": PROJECTS_SCHEMA, "action": "internal-test", "project": pid, "ok": False,
+                "pytest_exit_code": None, "error": str(exc), "modules": list(internal_test.modules),
+                "counts": None, "failures": [], "checkout": None,
+            }, 2
+        results[pid] = {"code": code, "result": payload}
+    code = max((r["code"] for r in results.values()), default=0)
+    return {"schema": PROJECTS_SCHEMA, "action": "internal-test-all", "projects": results, "ok": code == 0}, code
 
 
 # init
